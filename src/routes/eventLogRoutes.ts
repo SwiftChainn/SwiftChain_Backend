@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import eventLogController from '../controllers/eventLogController';
+import { eventArchiveController } from '../controllers/eventArchiveController';
 import authenticate from '../middleware/authenticate';
 import requireRole from '../middleware/requireRole';
 import { UserRole } from '../interfaces/IUser';
@@ -37,6 +38,18 @@ router.get(
 router.get(
   '/transaction/:hash',
   eventLogController.getEventByTransactionHash.bind(eventLogController),
+);
+
+// Get correlated off-chain entities and events for a transaction hash (#334)
+router.get(
+  '/transaction/:hash/correlations',
+  eventLogController.getCorrelationsByTx.bind(eventLogController),
+);
+
+// Get all on-chain events that mutated a specific off-chain entity (#334)
+router.get(
+  '/entity/:entityType/:entityId',
+  eventLogController.getEventsForEntity.bind(eventLogController),
 );
 
 export default router;

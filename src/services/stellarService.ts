@@ -9,7 +9,7 @@ import {
 import { StatusCodes } from 'http-status-codes';
 import { stellarConfig } from '../config/stellar';
 import type { ISorobanRpcClient } from './providers/sorobanRpcClient';
-import { SdkSorobanRpcClient } from './providers/adapters';
+import { defaultSorobanRpcClient } from './providers/adapters';
 import { deliveryService } from './delivery.service';
 import { EscrowTransactionBuilder } from './escrowTransactionBuilder';
 import { IDelivery } from '../models/Delivery';
@@ -264,7 +264,7 @@ export class StellarService {
   private readonly rpcTimeoutMs: number;
   private readonly builder: EscrowTransactionBuilder;
 
-  constructor(client: ISorobanRpcClient = new SdkSorobanRpcClient()) {
+  constructor(client: ISorobanRpcClient = defaultSorobanRpcClient) {
     this.client = client;
     this.badSeqMaxRetries = env.STELLAR_BAD_SEQ_MAX_RETRIES;
     this.rpcMaxAttempts = env.SOROBAN_RPC_MAX_RETRIES;
