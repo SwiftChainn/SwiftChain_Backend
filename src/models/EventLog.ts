@@ -10,6 +10,8 @@ export interface IEventLog extends Document {
   /** Content-addressed SHA-256 hash over (contractId, topic, payload) + ledgerContext (#336). */
   eventHash?: string | null;
   eventData?: Record<string, unknown>;
+  /** When the indexer first wrote this event row. */
+  indexedAt?: Date | null;
   processedAt: Date | null;
   status: 'pending' | 'processed' | 'failed';
   errorMessage?: string | null;
@@ -85,12 +87,10 @@ const EventLogSchema = new Schema<IEventLog, IEventLogModel>(
       type: Date,
       default: null,
     },
-    transactionHash: { type: String, required: true, trim: true },
-    ledgerSequence: { type: Number, required: true },
-    contractId: { type: String, required: false },
-    eventData: { type: mongoose.Schema.Types.Mixed, required: true, default: {} },
-    indexedAt: { type: Date, required: false },
-    processedAt: { type: Date, required: true, default: null },
+    indexedAt: {
+      type: Date,
+      default: null,
+    },
     status: {
       type: String,
       required: true,
@@ -254,8 +254,6 @@ EventLogSchema.static(
     }
   },
 );
-
-const EventLog = mongoose.model<IEventLog, IEventLogModel>('EventLog', EventLogSchema);
 
 const EventLog = mongoose.model<IEventLog, IEventLogModel>('EventLog', EventLogSchema);
 export default EventLog;
