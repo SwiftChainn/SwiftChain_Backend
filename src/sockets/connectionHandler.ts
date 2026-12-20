@@ -505,7 +505,7 @@ function extractAuthInfo(socket: TypedSocket): { userId?: string; tokenExp?: num
   }
 
   try {
-  const decoded = jwt.verify(token, env.JWT_SECRET) as { userId?: string; exp?: number };
+    const decoded = jwt.verify(token, env.JWT_SECRET) as { userId?: string; exp?: number };
     return {
       userId: typeof decoded.userId === 'string' ? decoded.userId : undefined,
       tokenExp: typeof decoded.exp === 'number' ? decoded.exp * 1000 : undefined,

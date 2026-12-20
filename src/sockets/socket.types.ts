@@ -1,5 +1,5 @@
 import { Socket } from 'socket.io';
-import { SocketEventTopic } from './topics';
+import type { SocketEventTopic } from './topics';
 
 /**
  * Payload broadcast to a delivery room when the escrow indexer confirms a

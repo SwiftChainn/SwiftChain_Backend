@@ -63,9 +63,10 @@ describe('SocketSubscriptionTokenService', () => {
         jti: 'expired-token',
         topics: ['message'],
         rooms: [room],
+        exp: Math.floor(Date.now() / 1000) - 1,
       },
       env.JWT_SECRET,
-      { expiresIn: -1, issuer: 'swiftchain', audience: 'socket-subscription' },
+      { issuer: 'swiftchain', audience: 'socket-subscription' },
     )}`;
     await expect(service.verifyConnectionToken(expired)).rejects.toMatchObject({
       code: 'SUBSCRIPTION_TOKEN_EXPIRED',

@@ -41,6 +41,8 @@ export interface IssueSubscriptionTokenInput {
 }
 
 export class SocketSubscriptionTokenError extends Error {
+  public readonly statusCode: number;
+
   constructor(
     public readonly code:
       | 'SUBSCRIPTION_TOKEN_INVALID'
@@ -51,6 +53,11 @@ export class SocketSubscriptionTokenError extends Error {
   ) {
     super(message);
     this.name = 'SocketSubscriptionTokenError';
+    this.statusCode =
+      code === 'SUBSCRIPTION_REVOCATION_UNAVAILABLE'
+        ? StatusCodes.SERVICE_UNAVAILABLE
+        : StatusCodes.UNAUTHORIZED;
+    Object.setPrototypeOf(this, SocketSubscriptionTokenError.prototype);
   }
 }
 
@@ -166,7 +173,12 @@ export class SocketSubscriptionTokenService {
   ): Promise<IssuedSubscriptionToken> {
     const claims = await this.verifyConnectionToken(oldToken);
     this.assertTokenOwner(claims, requesterId, requesterRole);
-    const issued = await this.issue({ ...replacement, requesterId, requesterRole });
+    const issued = await this.issue({
+      ...replacement,
+      userId: replacement.userId ?? claims.userId,
+      requesterId,
+      requesterRole,
+    });
     await this.addToDenyList(claims);
     return issued;
   }
