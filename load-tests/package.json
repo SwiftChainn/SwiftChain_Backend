@@ -12,6 +12,8 @@
     "test:indexer:soak": "pnpm --dir .. run build && node indexer-ingestion.js",
     "test:socket": "k6 run k6/scenarios/socket-load.js",
     "test:socket:10k": "SOCKET_LOAD_EMIT_INTERVAL_MS=3500 k6 run k6/scenarios/socket-load.js",
+    "test:socket:event-feed": "k6 run k6/scenarios/event-feed-load.js",
+    "test:socket:event-feed:ci": "k6 run -e SOCKET_FEED_VUS=1000 -e SOCKET_FEED_DURATION_MS=10000 -e SOCKET_FEED_EMIT_INTERVAL_MS=5000 -e SOCKET_FEED_STAGGER_SECONDS=10 k6/scenarios/event-feed-load.js",
     "test:ws": "ts-node --project tsconfig.json socket-load/src/index.ts",
     "test:all": "npm run seed && npm run test:api && npm run test:socket",
     "test:all:full": "npm run seed && npm run test:api && npm run test:socket:10k",
