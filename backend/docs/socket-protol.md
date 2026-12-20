@@ -13,6 +13,7 @@ src/sockets/locationHandler.ts
 src/sockets/syncHandler.ts
 src/sockets/socket.service.ts
 src/sockets/sync.service.ts
+src/sockets/multiTenancy.ts
 src/sockets/replayHandler.ts
 src/sockets/replay.service.ts
 src/utils/replayCursor.ts
@@ -156,6 +157,70 @@ The server then calls:
 socket.leave(room);
 ```
 
+Fleet streams use:
+
+```text
+fleet:<fleetId>
+```
+
+---
+
+# Multi-Tenant Isolation
+
+Implementation: `src/sockets/multiTenancy.ts`.
+
+When a socket connects, the server loads its tenant context from the database:
+the user's role, and the active fleets the user operates. A user operates a fleet
+as its owner or as an `admin` or `viewer` member. The socket joins
+`fleet:<id>` for each of those fleets automatically. Suspended, banned, unknown
+and anonymous users get no tenant context, so every stream is refused.
+
+## Who may subscribe (`join_room`)
+
+| Room | Allowed |
+|---|---|
+| `delivery:<id>` | The delivery's participants: sender, recipient, customer account and assigned driver |
+| `fleet:<id>` | Operators of that active fleet (owner, `admin`, `viewer`). Drivers are not operators. |
+| Anything else | Refused as unknown scope |
+
+Platform admins (`role: admin`) may subscribe to any delivery or fleet stream.
+Every admin grant writes a `socket.stream.global_access` entry to the audit log.
+The grant is refused if that write fails. An admin who is a participant of a
+delivery joins as a participant, and that is not audited.
+
+A refused join emits `chat_error` with `event: 'join_room'` and logs a warning
+with the user, room and reason (`unauthenticated`, `unknown_scope`,
+`not_a_member` or `audit_unavailable`).
+
+## Which fleet owns a delivery
+
+A delivery belongs to the fleet that employs its assigned driver. The server
+counts both `members` entries with the `driver` role and the legacy `drivers`
+array. If the driver works for no fleet, or for **more than one**, the delivery
+has no fleet scope. Fleet operators then never receive it, because guessing the
+owner would leak one tenant's events to another. The driver still receives it
+as a participant.
+
+## Per-frame filtering
+
+Each delivery-scoped frame is checked against the delivery's current tenant
+scope, which is read from the database for that frame, before it is sent:
+
+| Event | Rooms | Audience |
+|---|---|---|
+| `delivery_status_updated`, `handoff_event` | `delivery:<id>`, `fleet:<owning fleet>` | Participants, the owning fleet's operators, subscribed admins |
+| `message`, `typing`, `read_receipt` | `delivery:<id>` | Participants and subscribed admins |
+
+A socket in one of those rooms that fails the check receives nothing. A warning
+is logged, and the socket is removed from the room. A revoked fleet membership
+or a driver reassignment therefore takes effect on the next frame. Frames for a
+delivery whose scope cannot be resolved (unknown or archived) are dropped.
+Frames for one delivery are always sent in publish order.
+
+`location:update` is broadcast to `delivery:<id>` (see `location.service.ts`).
+It relies on the participant-only join check above and on the eviction that
+per-frame filtering performs.
+
 ---
 
 # Client-to-Server Events
@@ -174,7 +239,9 @@ Example:
 socket.emit('join_room', `delivery:${deliveryId}`);
 ```
 
-The server joins the socket to the requested room and tracks membership.
+If the tenant rules allow it, the server joins the socket to the requested room
+and tracks the membership. Only `delivery:<id>` and `fleet:<id>` rooms exist; see
+[Multi-Tenant Isolation](#multi-tenant-isolation).
 
 ---
 
@@ -895,6 +962,7 @@ src/sockets/locationHandler.ts
 src/sockets/syncHandler.ts
 src/sockets/socket.service.ts
 src/sockets/sync.service.ts
+src/sockets/multiTenancy.ts
 src/sockets/replayHandler.ts
 src/sockets/replay.service.ts
 src/utils/replayCursor.ts

@@ -15,6 +15,7 @@ export type { DeliveryQueryFilter } from './DeliveryRepository';
 
 export { UserRepository, userRepository } from './UserRepository';
 export { EscrowRepository, escrowRepository } from './EscrowRepository';
+export { FleetRepository, fleetRepository } from './FleetRepository';
 
 export {
   NotificationPreferenceRepository,

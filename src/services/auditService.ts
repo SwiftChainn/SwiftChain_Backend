@@ -12,8 +12,38 @@ export interface HandoffScanInput {
   actorId?: string;
 }
 
+/** Audit action recorded whenever a platform admin is granted a tenant-scoped stream. */
+export const GLOBAL_STREAM_ACCESS_ACTION = 'socket.stream.global_access';
+
+export interface StreamAccessInput {
+  actorId: string;
+  /** Room name the admin subscribed to, e.g. `fleet:<id>`. */
+  stream: string;
+  targetType: 'Delivery' | 'Fleet';
+  targetId: string;
+}
+
 export class AuditService {
   private queue: Array<Record<string, unknown>> = [];
+
+  /**
+   * Record a platform admin subscribing to another tenant's event stream.
+   * Written immediately (not batched): cross-tenant access must be traceable
+   * even if the process dies right after the grant.
+   */
+  async recordStreamAccess(input: StreamAccessInput): Promise<void> {
+    const toObjectId = (id: string): Types.ObjectId | null =>
+      Types.ObjectId.isValid(id) ? new Types.ObjectId(id) : null;
+
+    await AuditLog.create({
+      action: GLOBAL_STREAM_ACCESS_ACTION,
+      actor: toObjectId(input.actorId),
+      targetType: input.targetType,
+      targetId: toObjectId(input.targetId),
+      description: `Admin subscribed to ${input.stream}`,
+      meta: { stream: input.stream, timestamp: new Date().toISOString() },
+    });
+  }
 
   async recordHandoffScan(input: HandoffScanInput): Promise<void> {
     const targetId =

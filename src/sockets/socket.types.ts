@@ -372,6 +372,19 @@ export interface InterServerEvents {
 }
 
 /**
+ * Who a connection belongs to for multi-tenant stream isolation, resolved
+ * from the database at connect (see `src/sockets/multiTenancy.ts`).
+ */
+export interface TenantContext {
+  userId: string;
+  role: string;
+  /** Platform admin: may subscribe to any stream, and every grant is audited. */
+  isGlobal: boolean;
+  /** Active fleets this user operates (owner, admin or viewer member). */
+  operatedFleetIds: string[];
+}
+
+/**
  * Per-socket data typed on the Socket instance.
  */
 export interface SocketData {
@@ -380,6 +393,8 @@ export interface SocketData {
   connectedAt: number;
   /** JWT expiration timestamp in ms */
   tokenExp?: number;
+  /** Tenant context; absent until resolved, and for unauthenticated sockets. */
+  tenant?: TenantContext;
 }
 
 /**
