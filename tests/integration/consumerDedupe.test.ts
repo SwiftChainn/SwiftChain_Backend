@@ -1,7 +1,7 @@
 import axios from 'axios';
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { DeliveryMilestone } from '../../src/models/DeliveryEvent';
+import DeliveryEvent, { DeliveryMilestone } from '../../src/models/DeliveryEvent';
 import { IDelivery, DeliveryStatus } from '../../src/models/Delivery';
 import { WebhookDeliveryAttempt } from '../../src/models/WebhookDeliveryAttempt';
 import { WebhookEvent, WebhookSubscription } from '../../src/models/WebhookSubscription';
@@ -41,6 +41,7 @@ describe('socket and webhook consumer idempotency', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     webhookService.clearPendingBatches();
+    await DeliveryEvent.deleteMany({});
     await WebhookSubscription.deleteMany({});
     await WebhookDeliveryAttempt.deleteMany({});
   });
@@ -68,13 +69,14 @@ describe('socket and webhook consumer idempotency', () => {
 
     const webhookPayload = mockedAxios.post.mock.calls[0][1] as Record<string, unknown>;
     const socketPayload = socketFrames[0];
+    expect(typeof socketPayload.eventId).toBe('string');
     expect(webhookPayload.eventId).toBe(socketPayload.eventId);
 
     const processed = new Set<string>();
     const consume = (eventId: string): void => {
       if (!processed.has(eventId)) processed.add(eventId);
     };
-    consume(socketPayload.eventId!);
+    consume(String(socketPayload.eventId));
     consume(String(webhookPayload.eventId));
     expect(processed.size).toBe(1);
 
@@ -108,6 +110,7 @@ describe('socket and webhook consumer idempotency', () => {
     );
 
     const webhookPayload = mockedAxios.post.mock.calls[0][1] as Record<string, unknown>;
+    expect(typeof socketFrames[0].eventId).toBe('string');
     expect(webhookPayload.eventId).toBe(socketFrames[0].eventId);
     expect(await WebhookDeliveryAttempt.countDocuments({
       eventId: socketFrames[0].eventId,

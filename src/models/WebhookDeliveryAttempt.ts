@@ -73,7 +73,11 @@ const WebhookDeliveryAttemptSchema = new Schema<IWebhookDeliveryAttempt>(
 WebhookDeliveryAttemptSchema.index({ status: 1, nextRetryAt: 1 });
 WebhookDeliveryAttemptSchema.index(
   { webhook: 1, eventId: 1 },
-  { unique: true, sparse: true, name: 'idx_webhook_attempt_event_id' },
+  {
+    unique: true,
+    partialFilterExpression: { eventId: { $type: 'string' } },
+    name: 'idx_webhook_attempt_event_id',
+  },
 );
 
 export const WebhookDeliveryAttempt = mongoose.model<
