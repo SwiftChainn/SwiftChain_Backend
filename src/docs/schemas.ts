@@ -10,6 +10,7 @@
  */
 
 import swaggerJSDoc from 'swagger-jsdoc';
+import { getSwaggerEventSchemas } from '../services/eventSchemaRegistry';
 
 type SchemaMap = NonNullable<swaggerJSDoc.Components['schemas']>;
 
@@ -855,6 +856,7 @@ export const schemas: SchemaMap = {
       ban: { type: 'boolean', example: false },
     },
   },
+  ...getSwaggerEventSchemas(),
 };
 
 export default schemas;
