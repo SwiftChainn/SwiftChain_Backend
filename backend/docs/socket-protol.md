@@ -14,6 +14,7 @@ src/sockets/syncHandler.ts
 src/sockets/socket.service.ts
 src/sockets/sync.service.ts
 src/sockets/multiTenancy.ts
+src/sockets/rateLimit.ts
 src/sockets/replayHandler.ts
 src/sockets/replay.service.ts
 src/utils/replayCursor.ts
@@ -683,6 +684,23 @@ interface ReplayErrorPayload {
 
 ---
 
+## `rate_limit_error`
+
+Sent when a connection exceeds one of its budgets. See [Rate Limits](#rate-limits).
+
+```ts
+interface RateLimitErrorPayload {
+  code: 'TOPIC_LIMIT_EXCEEDED' | 'MESSAGE_RATE_EXCEEDED' | 'BACKLOG_EXCEEDED';
+  message: string;
+  limit: number;
+  event?: string;        // refused client event, or dropped server event
+  room?: string;         // refused subscription (topic limit)
+  retryAfterMs?: number; // when a message would next be accepted (message rate)
+}
+```
+
+---
+
 ## `auth_expired`
 
 Sent when periodic JWT validation determines that the socket's token is no longer valid.
@@ -866,6 +884,55 @@ A queued message is removed when the client acknowledges it with a non-null/non-
 
 ---
 
+# Rate Limits
+
+Implementation: `src/sockets/rateLimit.ts`.
+
+Each connection has three budgets. All of them are set in the environment and
+validated at startup.
+
+| Limit | Setting (default) | Enforced | On violation |
+|---|---|---|---|
+| Topics | `SOCKET_MAX_TOPICS_PER_CONNECTION` (50) | `join_room`, and fleet streams joined automatically at connect | The join is refused |
+| Message rate | `SOCKET_MAX_MESSAGES_PER_SECOND` (20) with burst `SOCKET_MESSAGE_BURST` (40) | Every client→server packet, before any handler runs | The packet is dropped, and no handler or ack runs |
+| Backlog | `SOCKET_MAX_BACKLOG` (1000) | Each tenant-filtered event frame (`delivery_status_updated`, `handoff_event`, chat) | The frame is dropped for that connection |
+
+- **Topics** counts the `delivery:`/`fleet:` rooms a connection has joined.
+  Joining a room the connection is already in costs nothing, and leaving a room
+  frees its slot.
+- **Message rate** is a token bucket. It refills at the sustained rate and holds
+  at most the burst. Heartbeat `pong` messages are never metered.
+- **Backlog** is the number of frames queued for the connection but not yet
+  written to its transport. Delivery events dropped this way can be recovered
+  with `replay_request`.
+
+Every violation is logged and counted. The client receives a typed
+`rate_limit_error` for every refused subscription. For message-rate and backlog
+violations, it receives one error when a violation streak starts, rather than
+one per dropped message, so a flooding client cannot amplify its own traffic.
+
+Aggregate counts are reported in the `rateLimits` field of
+`GET /api/v1/socket-metrics`:
+
+```json
+{
+  "rateLimits": {
+    "violations": { "TOPIC_LIMIT_EXCEEDED": 0, "MESSAGE_RATE_EXCEEDED": 3, "BACKLOG_EXCEEDED": 0 },
+    "exemptionsGranted": 1
+  }
+}
+```
+
+## Service-account exemptions
+
+User ids listed in `SOCKET_RATE_LIMIT_EXEMPT_USER_IDS` (comma-separated) are
+exempt from all three budgets. The exemption only takes effect after the
+connection's tenant context has been resolved from the database, so the
+account must exist and be active. Being an admin does not by itself exempt a
+user. Each exemption is logged and counted in `exemptionsGranted`.
+
+---
+
 # Reconnect Replay
 
 Delivery milestones are stored in an append-only log with a gapless `seq` per
@@ -963,6 +1030,7 @@ src/sockets/syncHandler.ts
 src/sockets/socket.service.ts
 src/sockets/sync.service.ts
 src/sockets/multiTenancy.ts
+src/sockets/rateLimit.ts
 src/sockets/replayHandler.ts
 src/sockets/replay.service.ts
 src/utils/replayCursor.ts

@@ -13,6 +13,7 @@
  */
 
 import logger from '../config/logger';
+import type { RateLimitViolationCode } from '../sockets/socket.types';
 
 export interface LatencySnapshot {
   p50: number;
@@ -27,6 +28,14 @@ export interface MemorySnapshot {
   externalMB: number;
 }
 
+/** Aggregate per-connection budget enforcement counters (no per-user data). */
+export interface RateLimitMetrics {
+  /** Refused subscriptions, refused client messages and dropped frames, by limit. */
+  violations: Record<RateLimitViolationCode, number>;
+  /** Connections granted a service-account exemption since process start. */
+  exemptionsGranted: number;
+}
+
 export interface SocketMetrics {
   connectedSockets: number;
   totalConnections: number;
@@ -34,7 +43,12 @@ export interface SocketMetrics {
   messagesProcessed: number;
   messageLatencyMs: LatencySnapshot;
   memoryUsageBytes: MemorySnapshot;
+  rateLimits: RateLimitMetrics;
   timestamp: string;
+}
+
+function emptyViolations(): Record<RateLimitViolationCode, number> {
+  return { TOPIC_LIMIT_EXCEEDED: 0, MESSAGE_RATE_EXCEEDED: 0, BACKLOG_EXCEEDED: 0 };
 }
 
 /**
@@ -81,6 +95,8 @@ class SocketMetricsService {
   private totalDisconnections: number = 0;
   private messagesProcessed: number = 0;
   private latencyWindow: LatencyWindow = new LatencyWindow();
+  private rateLimitViolations = emptyViolations();
+  private rateLimitExemptions: number = 0;
   private readonly startTime: Date = new Date();
 
   /**
@@ -110,6 +126,19 @@ class SocketMetricsService {
   }
 
   /**
+   * Count one rate-limit violation: a refused subscription, a refused client
+   * message, or an event frame dropped for a backlogged connection.
+   */
+  public recordRateLimitViolation(code: RateLimitViolationCode): void {
+    this.rateLimitViolations[code] += 1;
+  }
+
+  /** Count a connection granted a service-account rate-limit exemption. */
+  public recordRateLimitExemption(): void {
+    this.rateLimitExemptions += 1;
+  }
+
+  /**
    * Get a snapshot of all metrics at the current moment.
    */
   public getMetrics(): SocketMetrics {
@@ -127,6 +156,10 @@ class SocketMetricsService {
         rssMB: Math.round((memory.rss / 1024 / 1024) * 100) / 100,
         externalMB: Math.round((memory.external / 1024 / 1024) * 100) / 100,
       },
+      rateLimits: {
+        violations: { ...this.rateLimitViolations },
+        exemptionsGranted: this.rateLimitExemptions,
+      },
       timestamp: new Date().toISOString(),
     };
   }
@@ -140,6 +173,8 @@ class SocketMetricsService {
     this.totalDisconnections = 0;
     this.messagesProcessed = 0;
     this.latencyWindow.clear();
+    this.rateLimitViolations = emptyViolations();
+    this.rateLimitExemptions = 0;
     logger.info('[SocketMetrics] Metrics reset');
   }
 

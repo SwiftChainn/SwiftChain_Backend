@@ -29,6 +29,7 @@ import {
   TenantScopedEvent,
   tenantIsolationService,
 } from './multiTenancy';
+import { createInboundRateLimiter, joinedTopicCount, streamRateLimiter } from './rateLimit';
 import jwt from 'jsonwebtoken';
 
 const DELIVERY_ROOM_PREFIX = 'delivery:';
@@ -126,6 +127,11 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
     // Register the connection in the service layer with token expiration
     socketService.registerConnection(socket, userId, tokenExp);
 
+    // ── per-connection budgets ───────────────────────────────────────────────
+    // The message-rate check runs on every inbound packet before any handler.
+    streamRateLimiter.register(socket.id, userId);
+    socket.use(createInboundRateLimiter(socket, streamRateLimiter));
+
     // ── tenant context ───────────────────────────────────────────────────────
     // Resolved once from the database; room joins wait on it so nothing is
     // authorised before we know who the connection belongs to.
@@ -134,9 +140,20 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
       .then((tenant) => {
         if (!tenant) return null;
         socket.data.tenant = tenant;
+        streamRateLimiter.applyTenant(socket.id, tenant);
         for (const fleetId of tenant.operatedFleetIds) {
-          socket.join(fleetRoom(fleetId));
-          socketService.trackRoomJoin(socket.id, fleetRoom(fleetId));
+          const room = fleetRoom(fleetId);
+          const budget = streamRateLimiter.checkSubscription(
+            socket.id,
+            joinedTopicCount(socket),
+            room,
+          );
+          if (!budget.allowed) {
+            socket.emit('rate_limit_error', budget.error);
+            break;
+          }
+          socket.join(room);
+          socketService.trackRoomJoin(socket.id, room);
         }
         return tenant;
       })
@@ -216,6 +233,20 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
           deliveryId,
         });
         return;
+      }
+
+      // Topic budget, checked synchronously right before the join so that
+      // concurrent join_room requests cannot overshoot it. Re-joins are free.
+      if (!socket.rooms.has(room)) {
+        const budget = streamRateLimiter.checkSubscription(
+          socket.id,
+          joinedTopicCount(socket),
+          room,
+        );
+        if (!budget.allowed) {
+          socket.emit('rate_limit_error', budget.error);
+          return;
+        }
       }
 
       socket.join(room);
@@ -342,6 +373,7 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
       // Record disconnection in metrics
       socketMetricsService.recordDisconnection();
 
+      streamRateLimiter.release(socket.id);
       socketService.handleDisconnect(socket, reason);
     });
 

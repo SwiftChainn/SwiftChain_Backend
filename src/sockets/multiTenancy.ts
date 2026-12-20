@@ -12,6 +12,7 @@ import {
 import { UserRepository, userRepository } from '../repositories/UserRepository';
 import { AuditService, auditService } from '../services/auditService';
 import { deliveryRoom } from './location.service';
+import { pendingOutboundFrames, StreamRateLimiter, streamRateLimiter } from './rateLimit';
 import {
   ClientToServerEvents,
   InterServerEvents,
@@ -145,6 +146,8 @@ export interface TenantIsolationDependencies {
   deliveries?: DeliveryRepository;
   fleets?: FleetRepository;
   audit?: AuditService;
+  /** Per-connection budgets; the outbound backlog cap is enforced at fan-out. */
+  limiter?: StreamRateLimiter;
 }
 
 export class TenantIsolationService {
@@ -152,6 +155,7 @@ export class TenantIsolationService {
   private readonly deliveries: DeliveryRepository;
   private readonly fleets: FleetRepository;
   private readonly audit: AuditService;
+  private readonly limiter: StreamRateLimiter;
 
   /** Tail of the in-flight fan-out chain per delivery; keeps frames in emit order. */
   private readonly inFlight = new Map<string, Promise<void>>();
@@ -161,6 +165,7 @@ export class TenantIsolationService {
     this.deliveries = dependencies.deliveries ?? deliveryRepository;
     this.fleets = dependencies.fleets ?? fleetRepository;
     this.audit = dependencies.audit ?? auditService;
+    this.limiter = dependencies.limiter ?? streamRateLimiter;
   }
 
   /**
@@ -386,6 +391,17 @@ export class TenantIsolationService {
 
       const decision = this.authorize(socket.data.tenant, scope, options.audience);
       if (decision.allowed) {
+        // Entitled, but a slow consumer over its backlog misses this frame
+        // (recoverable via replay_request) instead of growing server memory.
+        const admission = this.limiter.admitOutbound(
+          socket.id,
+          pendingOutboundFrames(socket),
+          event,
+        );
+        if (!admission.allowed) {
+          if (admission.notify) socket.emit('rate_limit_error', admission.error);
+          continue;
+        }
         (socket.emit as (ev: E, data: typeof payload) => boolean)(event, payload);
         result.delivered += 1;
         continue;

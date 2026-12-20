@@ -64,6 +64,31 @@ export type ReplayErrorCode =
   | 'HISTORY_GAP'
   | 'INTERNAL';
 
+// ─── Rate limit types ────────────────────────────────────────────────────────
+
+export type RateLimitViolationCode =
+  | 'TOPIC_LIMIT_EXCEEDED'
+  | 'MESSAGE_RATE_EXCEEDED'
+  | 'BACKLOG_EXCEEDED';
+
+/**
+ * Typed refusal sent when a connection exceeds one of its budgets. Sent once
+ * when a connection starts violating a limit, not for every refused message
+ * or dropped frame.
+ */
+export interface RateLimitErrorPayload {
+  code: RateLimitViolationCode;
+  message: string;
+  /** The budget that was exceeded. */
+  limit: number;
+  /** Client event that was refused, or server event that was dropped. */
+  event?: string;
+  /** Room whose subscription was refused (topic limit). */
+  room?: string;
+  /** Earliest time a refused message would be accepted (message rate). */
+  retryAfterMs?: number;
+}
+
 /** Emitted instead of `replay_batch` when a replay request is refused. */
 export interface ReplayErrorPayload {
   deliveryId?: string;
@@ -287,6 +312,8 @@ export interface ServerToClientEvents {
   replay_batch: (payload: ReplayBatchPayload) => void;
   /** A replay request was refused (bad/stale cursor, not subscribed, ...). */
   replay_error: (payload: ReplayErrorPayload) => void;
+  /** A per-connection budget (topics, message rate, backlog) was exceeded. */
+  rate_limit_error: (payload: RateLimitErrorPayload) => void;
   handoff_event: (payload: HandoffEventPayload) => void;
   /** A chat message broadcast to a delivery room. */
   message: (payload: ChatMessageBroadcast) => void;
