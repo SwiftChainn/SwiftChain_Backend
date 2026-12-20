@@ -1,4 +1,5 @@
 import { Socket } from 'socket.io';
+import { SocketEventTopic } from './topics';
 
 /**
  * Payload broadcast to a delivery room when the escrow indexer confirms a
@@ -230,6 +231,8 @@ export interface ServerToClientEvents {
   read_receipt: (payload: ReadReceiptBroadcast) => void;
   /** Room join/chat errors (e.g. not a participant of the delivery). */
   chat_error: (payload: ChatErrorPayload) => void;
+  /** Typed error for a scoped subscription request that is not authorized. */
+  subscription_error: (payload: SubscriptionErrorPayload) => void;
 }
 
 /** Client → server chat message, sent to a joined `delivery:<id>` room. */
@@ -271,12 +274,23 @@ export interface ChatErrorPayload {
   deliveryId?: string;
 }
 
+export interface SubscriptionErrorPayload {
+  code: 'SUBSCRIPTION_SCOPE_DENIED' | 'SUBSCRIPTION_ROOM_REQUIRED' | 'SUBSCRIPTION_TOPIC_INVALID';
+  message: string;
+}
+
+export interface JoinTopicPayload {
+  room: string;
+  topic: SocketEventTopic;
+}
+
 /**
  * Events that clients emit to the server.
  */
 export interface ClientToServerEvents {
   pong: (payload: PongPayload) => void;
   join_room: (room: string) => void;
+  join_topic: (payload: JoinTopicPayload) => void;
   leave_room: (room: string) => void;
   /** Fired by a client to acknowledge a queued server-side message. */
   message_ack: (messageId: string) => void;
@@ -312,6 +326,11 @@ export interface SocketData {
   connectedAt: number;
   /** JWT expiration timestamp in ms */
   tokenExp?: number;
+  subscriptionScope?: {
+    tokenId: string;
+    topics: SocketEventTopic[];
+    rooms: string[];
+  };
 }
 
 /**

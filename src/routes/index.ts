@@ -33,6 +33,7 @@ import poolingRoutes from './poolingRoutes';
 import chatRoutes from './chatRoutes';
 import escrowAdminRoutes from './escrowAdminRoutes';
 import onboardingRoutes from './onboardingRoutes';
+import socketSubscriptionTokenRoutes from './socketSubscriptionTokenRoutes';
 
 const router = Router();
 
@@ -61,6 +62,7 @@ router.use('/v1/profile', profileRoutes);
 router.use('/v1/notifications', notificationRoutes);
 router.use('/v1/health', healthRoutes);
 router.use('/v1/socket-metrics', socketMetricsRoutes);
+router.use('/v1/socket-subscription-tokens', socketSubscriptionTokenRoutes);
 router.use('/v1/users', userRoutes);
 router.use('/v1/stellar', stellarRoutes);
 router.use('/v1/transactions', transactionRoutes);

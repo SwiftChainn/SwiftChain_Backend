@@ -102,6 +102,10 @@ interface EnvConfig {
   SOCKET_TOKEN_GRACE_PERIOD_MS: number;
   /** Coalescing window (ms) for repeated in-progress socket status frames. Default: 250 */
   SOCKET_EVENT_COMPACTION_WINDOW_MS: number;
+  /** Default lifetime (s) for scoped socket subscription tokens. Default: 300 */
+  SOCKET_SUBSCRIPTION_TOKEN_DEFAULT_TTL_SECONDS: number;
+  /** Maximum lifetime (s) for scoped socket subscription tokens. Default: 3600 */
+  SOCKET_SUBSCRIPTION_TOKEN_MAX_TTL_SECONDS: number;
   /** Maximum location updates accepted in a single offline-sync batch. Default: 500 */
   SYNC_BATCH_SIZE_LIMIT: number;
 
@@ -436,6 +440,12 @@ const envSchema = z.object({
   SOCKET_TOKEN_CHECK_INTERVAL_MS: z.coerce.number().int().min(1000).default(60000),
   SOCKET_TOKEN_GRACE_PERIOD_MS: z.coerce.number().int().min(0).default(30000),
   SOCKET_EVENT_COMPACTION_WINDOW_MS: z.coerce.number().int().min(1).max(60000).default(250),
+  SOCKET_SUBSCRIPTION_TOKEN_DEFAULT_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(30)
+    .default(300),
+  SOCKET_SUBSCRIPTION_TOKEN_MAX_TTL_SECONDS: z.coerce.number().int().min(30).default(3600),
   SYNC_BATCH_SIZE_LIMIT: z.coerce.number().int().min(1).max(10000).default(500),
 
   // ── Driver location ingestion ─────────────────────────────────
