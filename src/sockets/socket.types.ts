@@ -17,6 +17,8 @@ export interface DeliveryStatusUpdatedPayload {
   seq?: number;
   /** ISO timestamp the milestone occurred. */
   occurredAt?: string;
+  /** True when this frame represents multiple redundant in-progress updates. */
+  compacted?: boolean;
 }
 
 /**

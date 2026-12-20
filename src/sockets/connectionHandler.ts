@@ -20,6 +20,7 @@ import {
   ReadReceiptPayload,
 } from './socket.types';
 import { chatMessageService, InvalidChatMessageError } from './chatMessage.service';
+import { eventFeedService } from './eventFeedService';
 import jwt from 'jsonwebtoken';
 
 const DELIVERY_ROOM_PREFIX = 'delivery:';
@@ -313,13 +314,15 @@ export function emitDeliveryStatusUpdated(
   deliveryId: string,
   payload: DeliveryStatusUpdatedPayload,
 ): void {
-  if (!liveServer) {
-    logger.warn(
-      `[Socket] delivery_status_updated dropped for delivery=${deliveryId} — Socket.IO server not initialised`,
-    );
-    return;
-  }
-  liveServer.to(`delivery:${deliveryId}`).emit('delivery_status_updated', payload);
+  eventFeedService.emitDeliveryStatusUpdated(deliveryId, payload, (id, frame) => {
+    if (!liveServer) {
+      logger.warn(
+        `[Socket] delivery_status_updated dropped for delivery=${id} — Socket.IO server not initialised`,
+      );
+      return;
+    }
+    liveServer.to(`delivery:${id}`).emit('delivery_status_updated', frame);
+  });
 }
 
 /**
@@ -333,6 +336,7 @@ export function emitDeliveryStatusUpdated(
  */
 export async function shutdownSocketServer(io: TypedServer): Promise<void> {
   socketService.stopHealthChecks();
+  eventFeedService.flushAll();
 
   // Drop the emit target first so a late in-flight emit logs instead of
   // writing to a closing server.

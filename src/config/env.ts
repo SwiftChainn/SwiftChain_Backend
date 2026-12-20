@@ -100,6 +100,8 @@ interface EnvConfig {
   SOCKET_TOKEN_CHECK_INTERVAL_MS: number;
   /** Grace period (ms) granted after a socket token expires. Default: 30000 */
   SOCKET_TOKEN_GRACE_PERIOD_MS: number;
+  /** Coalescing window (ms) for repeated in-progress socket status frames. Default: 250 */
+  SOCKET_EVENT_COMPACTION_WINDOW_MS: number;
   /** Maximum location updates accepted in a single offline-sync batch. Default: 500 */
   SYNC_BATCH_SIZE_LIMIT: number;
 
@@ -433,6 +435,7 @@ const envSchema = z.object({
   SOCKET_MESSAGE_MAX_RETRIES: z.coerce.number().int().min(0).max(20).default(5),
   SOCKET_TOKEN_CHECK_INTERVAL_MS: z.coerce.number().int().min(1000).default(60000),
   SOCKET_TOKEN_GRACE_PERIOD_MS: z.coerce.number().int().min(0).default(30000),
+  SOCKET_EVENT_COMPACTION_WINDOW_MS: z.coerce.number().int().min(1).max(60000).default(250),
   SYNC_BATCH_SIZE_LIMIT: z.coerce.number().int().min(1).max(10000).default(500),
 
   // ── Driver location ingestion ─────────────────────────────────
