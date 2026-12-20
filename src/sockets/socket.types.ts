@@ -6,6 +6,8 @@ import { SocketEventTopic } from './topics';
  * status change on-chain (see `emitDeliveryStatusUpdated`).
  */
 export interface DeliveryStatusUpdatedPayload {
+  /** Stable ID shared by socket and webhook deliveries of the same event. */
+  eventId?: string;
   /** Stellar contract id whose event carried the status change (absent for off-chain milestones). */
   contractId?: string;
   /** Delivery the status change applies to. */

@@ -83,6 +83,17 @@ interface PendingBatchQueue {
   timer: NodeJS.Timeout | null;
 }
 
+interface CreateWebhookAttemptInput {
+  webhook: Types.ObjectId;
+  merchantId: Types.ObjectId;
+  event: WebhookEvent;
+  eventId?: string;
+  delivery: Types.ObjectId;
+  payload: Record<string, unknown>;
+  status?: WebhookDeliveryStatus;
+  maxAttempts: number;
+}
+
 // ─── Status → event mapping ─────────────────────────────────────────────────
 
 /** Mirrors `notificationService`'s STATUS_EVENTS: internal statuses raise no event. */
@@ -260,7 +271,11 @@ export class WebhookService {
    * new status. Never throws — a merchant's unreachable server must not roll
    * back a delivery transition that already committed.
    */
-  async dispatchDeliveryEvent(delivery: IDelivery, status: DeliveryStatus): Promise<void> {
+  async dispatchDeliveryEvent(
+    delivery: IDelivery,
+    status: DeliveryStatus,
+    eventId?: string,
+  ): Promise<void> {
     const event = STATUS_EVENTS[status];
     if (!event) {
       logger.debug(`[WebhookService] Status '${status}' raises no webhook event; skipping`);
@@ -284,14 +299,14 @@ export class WebhookService {
 
       if (subscriptions.length === 0) return;
 
-      const payload = this.buildPayload(delivery, event, status);
+      const payload = this.buildPayload(delivery, event, status, eventId);
 
       await Promise.all(
         subscriptions.map((webhook) => {
           if (webhook.allowBatch) {
-            return this.queueBatchedAttempt(webhook, event, delivery, payload);
+            return this.queueBatchedAttempt(webhook, event, delivery, payload, eventId);
           }
-          return this.createAndSendAttempt(webhook, event, delivery, payload);
+          return this.createAndSendAttempt(webhook, event, delivery, payload, eventId);
         }),
       );
     } catch (error) {
@@ -308,16 +323,19 @@ export class WebhookService {
     event: WebhookEvent,
     delivery: IDelivery,
     payload: Record<string, unknown>,
+    eventId?: string,
   ): Promise<void> {
-    const attempt = await WebhookDeliveryAttempt.create({
+    const { attempt, created } = await this.createAttempt({
       webhook: webhook._id,
       merchantId: webhook.merchantId,
       event,
+      eventId,
       delivery: delivery._id,
       payload,
       maxAttempts: env.WEBHOOK_MAX_RETRIES,
     });
 
+    if (!created) return;
     await this.sendAttempt(attempt, webhook);
   }
 
@@ -331,16 +349,19 @@ export class WebhookService {
     event: WebhookEvent,
     delivery: IDelivery,
     payload: Record<string, unknown>,
+    eventId?: string,
   ): Promise<IWebhookDeliveryAttempt> {
-    const attempt = await WebhookDeliveryAttempt.create({
+    const { attempt, created } = await this.createAttempt({
       webhook: webhook._id,
       merchantId: webhook.merchantId,
       event,
+      eventId,
       delivery: delivery._id,
       payload,
       status: WebhookDeliveryStatus.PENDING,
       maxAttempts: env.WEBHOOK_MAX_RETRIES,
     });
+    if (!created) return attempt;
 
     const webhookId = String(webhook._id);
     let queue = this.pendingBatches.get(webhookId);
@@ -493,6 +514,7 @@ export class WebhookService {
           'X-SwiftChain-Event': attempt.event,
           'X-SwiftChain-Delivery-Id': String(attempt.delivery),
           'X-SwiftChain-Attempt-Id': String(attempt._id),
+          ...(attempt.eventId ? { 'X-SwiftChain-Event-Id': attempt.eventId } : {}),
           'X-SwiftChain-Signature': signature,
           'X-SwiftChain-Timestamp': new Date().toISOString(),
         },
@@ -607,10 +629,12 @@ export class WebhookService {
     delivery: IDelivery,
     event: WebhookEvent,
     status: DeliveryStatus,
+    eventId?: string,
     schemaVersion: string = DEFAULT_WEBHOOK_SCHEMA_VERSION,
   ): Record<string, unknown> {
     return {
       event,
+      ...(eventId ? { eventId } : {}),
       schemaVersion,
       timestamp: new Date().toISOString(),
       data: {
@@ -620,6 +644,39 @@ export class WebhookService {
         driverId: delivery.driverId,
       },
     };
+  }
+
+  private async createAttempt(
+    input: CreateWebhookAttemptInput,
+  ): Promise<{ attempt: IWebhookDeliveryAttempt; created: boolean }> {
+    if (!input.eventId) {
+      return {
+        attempt: await WebhookDeliveryAttempt.create(input),
+        created: true,
+      };
+    }
+
+    const existing = await WebhookDeliveryAttempt.findOne({
+      webhook: input.webhook,
+      eventId: input.eventId,
+    });
+    if (existing) return { attempt: existing, created: false };
+
+    try {
+      return {
+        attempt: await WebhookDeliveryAttempt.create(input),
+        created: true,
+      };
+    } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 11000) {
+        const duplicate = await WebhookDeliveryAttempt.findOne({
+          webhook: input.webhook,
+          eventId: input.eventId,
+        });
+        if (duplicate) return { attempt: duplicate, created: false };
+      }
+      throw error;
+    }
   }
 
   private buildBatchPayload(

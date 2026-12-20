@@ -22,6 +22,8 @@ export interface IWebhookDeliveryAttempt extends Document {
   webhook: Types.ObjectId;
   merchantId: Types.ObjectId;
   event: WebhookEvent;
+  /** Stable source event id shared with socket consumers. */
+  eventId?: string;
   delivery: Types.ObjectId;
   payload: Record<string, unknown>;
   status: WebhookDeliveryStatus;
@@ -48,6 +50,7 @@ const WebhookDeliveryAttemptSchema = new Schema<IWebhookDeliveryAttempt>(
     },
     merchantId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     event: { type: String, enum: Object.values(WebhookEvent), required: true },
+    eventId: { type: String, trim: true },
     delivery: { type: Schema.Types.ObjectId, ref: 'Delivery', required: true, index: true },
     payload: { type: Schema.Types.Mixed, required: true },
     status: {
@@ -68,6 +71,10 @@ const WebhookDeliveryAttemptSchema = new Schema<IWebhookDeliveryAttempt>(
 
 // Retry sweep: due, retryable attempts ordered for a bounded batch scan.
 WebhookDeliveryAttemptSchema.index({ status: 1, nextRetryAt: 1 });
+WebhookDeliveryAttemptSchema.index(
+  { webhook: 1, eventId: 1 },
+  { unique: true, sparse: true, name: 'idx_webhook_attempt_event_id' },
+);
 
 export const WebhookDeliveryAttempt = mongoose.model<
   IWebhookDeliveryAttempt,
