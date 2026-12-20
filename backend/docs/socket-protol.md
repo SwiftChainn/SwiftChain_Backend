@@ -13,6 +13,9 @@ src/sockets/locationHandler.ts
 src/sockets/syncHandler.ts
 src/sockets/socket.service.ts
 src/sockets/sync.service.ts
+src/sockets/replayHandler.ts
+src/sockets/replay.service.ts
+src/utils/replayCursor.ts
 src/sockets/messageQueue.ts
 src/config/env.ts
 ```
@@ -407,6 +410,27 @@ The server verifies the socket has a `userId` and removes the corresponding queu
 
 ---
 
+## `replay_request`
+
+Sent after reconnecting to recover the delivery events missed while offline. See
+[Reconnect Replay](#reconnect-replay) for the full protocol.
+
+Payload:
+
+```ts
+interface ReplayRequestPayload {
+  deliveryId: string;
+  cursor?: string; // last cursor received for this delivery; omit to replay from the start
+  limit?: number;  // page size, clamped to SOCKET_REPLAY_MAX_BATCH
+}
+```
+
+The socket must be authenticated and must have re-joined `delivery:<deliveryId>`.
+
+The server responds with exactly one `replay_batch` or `replay_error`.
+
+---
+
 # Server-to-Client Events
 
 ## `location:update`
@@ -522,6 +546,73 @@ interface SyncItemResult {
   reason?: string;
 }
 ```
+
+---
+
+## `delivery_status_updated`
+
+Broadcast to `delivery:<deliveryId>` whenever a delivery milestone is recorded.
+
+Payload:
+
+```ts
+interface DeliveryStatusUpdatedPayload {
+  contractId?: string;
+  deliveryId: string;
+  status: string;
+  event?: string;      // milestone name
+  seq?: number;        // 1-based, gapless, per delivery
+  occurredAt?: string;
+  cursor?: string;     // opaque resume point for replay_request
+}
+```
+
+Clients should persist the latest `cursor` per delivery.
+
+---
+
+## `replay_batch`
+
+One page of missed events, oldest first. Each event has the same shape as
+`delivery_status_updated` (without `contractId`) and carries its own `cursor`.
+
+```ts
+interface ReplayBatchPayload {
+  deliveryId: string;
+  events: DeliveryStatusUpdatedPayload[];
+  nextCursor: string; // send this in the next replay_request
+  hasMore: boolean;   // false once the client is caught up
+}
+```
+
+---
+
+## `replay_error`
+
+Emitted instead of `replay_batch` when a request is refused. No events are sent.
+
+```ts
+interface ReplayErrorPayload {
+  deliveryId?: string;
+  code: ReplayErrorCode;
+  message: string;
+}
+```
+
+| Code | Meaning | Client action |
+|---|---|---|
+| `UNAUTHENTICATED` | Socket has no authenticated user | Reconnect with a valid JWT |
+| `INVALID_REQUEST` | Missing/invalid `deliveryId` or `limit` | Fix the request |
+| `NOT_SUBSCRIBED` | Socket has not joined `delivery:<id>` | `join_room` first |
+| `CURSOR_MALFORMED` | Cursor is not a cursor | Resync |
+| `CURSOR_INVALID_SIGNATURE` | Cursor was tampered with or forged | Resync |
+| `CURSOR_SCOPE_MISMATCH` | Cursor belongs to another delivery | Use that delivery's cursor |
+| `CURSOR_EXPIRED` | Cursor is older than `SOCKET_REPLAY_CURSOR_TTL_MS` | Resync |
+| `CURSOR_AHEAD_OF_LOG` | Cursor points past the newest event | Resync |
+| `HISTORY_GAP` | Missed events are no longer available | Resync |
+| `INTERNAL` | Transient server failure | Retry the same request |
+
+"Resync" means reloading the full log from `GET /api/v1/deliveries/:id/events`.
 
 ---
 
@@ -708,6 +799,44 @@ A queued message is removed when the client acknowledges it with a non-null/non-
 
 ---
 
+# Reconnect Replay
+
+Delivery milestones are stored in an append-only log with a gapless `seq` per
+delivery. Each live `delivery_status_updated` carries a signed `cursor` marking
+the position of that event in the log. After a disconnect, a client sends its
+last cursor to receive exactly the events it missed, in order, with no
+duplicates and no gaps.
+
+```text
+Connection restored
+        |
+        v
+join_room delivery:<id>          (start buffering live events)
+        |
+        v
+replay_request { cursor }
+        |
+        v
+replay_batch ---- hasMore=true ---> replay_request { cursor: nextCursor }
+        |
+   hasMore=false
+        |
+        v
+apply buffered live events with seq > last replayed seq
+```
+
+Rejoin the room before replaying. Otherwise, events published during catch-up
+are lost. Live events that arrive while replay is still paging may appear in a
+later page too, so drop any buffered event whose `seq` you have already applied.
+
+Cursors are HMAC-signed and bound to a single delivery. They expire after
+`SOCKET_REPLAY_CURSOR_TTL_MS` (default 24h). Every `replay_batch` returns a
+fresh `nextCursor`, even an empty one.
+
+Pages contain at most `SOCKET_REPLAY_MAX_BATCH` events (default 100).
+
+---
+
 # Client Location Streaming Example
 
 ```ts
@@ -766,6 +895,9 @@ src/sockets/locationHandler.ts
 src/sockets/syncHandler.ts
 src/sockets/socket.service.ts
 src/sockets/sync.service.ts
+src/sockets/replayHandler.ts
+src/sockets/replay.service.ts
+src/utils/replayCursor.ts
 src/sockets/messageQueue.ts
 src/config/env.ts
 ```

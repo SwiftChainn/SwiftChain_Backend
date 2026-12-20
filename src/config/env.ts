@@ -102,6 +102,10 @@ interface EnvConfig {
   SOCKET_TOKEN_GRACE_PERIOD_MS: number;
   /** Maximum location updates accepted in a single offline-sync batch. Default: 500 */
   SYNC_BATCH_SIZE_LIMIT: number;
+  /** Maximum delivery events returned in one reconnect-replay page. Default: 100 */
+  SOCKET_REPLAY_MAX_BATCH: number;
+  /** Age (ms) after which a replay cursor is rejected as stale. Default: 86400000 (24h) */
+  SOCKET_REPLAY_CURSOR_TTL_MS: number;
 
   // ── Driver location ingestion ─────────────────────────────────
   /** TTL (s) of the Redis dedup key for a location update. Default: 60 */
@@ -442,6 +446,12 @@ const envSchema = z.object({
   SOCKET_TOKEN_CHECK_INTERVAL_MS: z.coerce.number().int().min(1000).default(60000),
   SOCKET_TOKEN_GRACE_PERIOD_MS: z.coerce.number().int().min(0).default(30000),
   SYNC_BATCH_SIZE_LIMIT: z.coerce.number().int().min(1).max(10000).default(500),
+  SOCKET_REPLAY_MAX_BATCH: z.coerce.number().int().min(1).max(1000).default(100),
+  SOCKET_REPLAY_CURSOR_TTL_MS: z.coerce
+    .number()
+    .int()
+    .min(1000)
+    .default(24 * 60 * 60 * 1000),
 
   // ── Driver location ingestion ─────────────────────────────────
   LOCATION_DEDUP_TTL_SECONDS: z.coerce.number().int().min(1).default(60),

@@ -5,6 +5,7 @@ import logger from '../config/logger';
 import { socketService } from './socket.service';
 import { registerSyncHandler } from './syncHandler';
 import { registerLocationHandler } from './locationHandler';
+import { registerReplayHandler } from './replayHandler';
 import { messageQueueService } from './messageQueue';
 import socketMetricsService from '../services/socketMetricsService';
 import {
@@ -96,6 +97,9 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
 
     // ── real-time location broadcast handler ─────────────────────────────────
     registerLocationHandler(io, socket);
+
+    // ── reconnect replay of missed delivery events ───────────────────────────
+    registerReplayHandler(socket);
 
     // ── token refresh handler ─────────────────────────────────────────────────────
     socket.on('refresh_token', (payload: { token: string }) => {

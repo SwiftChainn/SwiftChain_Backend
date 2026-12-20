@@ -17,6 +17,58 @@ export interface DeliveryStatusUpdatedPayload {
   seq?: number;
   /** ISO timestamp the milestone occurred. */
   occurredAt?: string;
+  /**
+   * Opaque replay cursor positioned at this event. A client that disconnects
+   * sends the last one it received in `replay_request` to recover exactly the
+   * events it missed. Absent when the milestone could not be recorded.
+   */
+  cursor?: string;
+}
+
+// ─── Reconnect replay types ──────────────────────────────────────────────────
+
+/**
+ * Sent by a client after reconnecting (and re-joining `delivery:<id>`) to
+ * fetch the delivery events it missed while offline.
+ */
+export interface ReplayRequestPayload {
+  deliveryId: string;
+  /**
+   * Last cursor the client received for this delivery. Omit to replay the
+   * log from the beginning (e.g. a client that never saw an event).
+   */
+  cursor?: string;
+  /** Page size; clamped to `SOCKET_REPLAY_MAX_BATCH`. */
+  limit?: number;
+}
+
+/** One page of replayed events, oldest first. */
+export interface ReplayBatchPayload {
+  deliveryId: string;
+  events: DeliveryStatusUpdatedPayload[];
+  /** Cursor positioned after the last event of this page (or unchanged if empty). */
+  nextCursor: string;
+  /** True when more events follow; request again with `nextCursor`. */
+  hasMore: boolean;
+}
+
+export type ReplayErrorCode =
+  | 'UNAUTHENTICATED'
+  | 'INVALID_REQUEST'
+  | 'NOT_SUBSCRIBED'
+  | 'CURSOR_MALFORMED'
+  | 'CURSOR_INVALID_SIGNATURE'
+  | 'CURSOR_SCOPE_MISMATCH'
+  | 'CURSOR_EXPIRED'
+  | 'CURSOR_AHEAD_OF_LOG'
+  | 'HISTORY_GAP'
+  | 'INTERNAL';
+
+/** Emitted instead of `replay_batch` when a replay request is refused. */
+export interface ReplayErrorPayload {
+  deliveryId?: string;
+  code: ReplayErrorCode;
+  message: string;
 }
 
 export interface HandoffEventPayload {
@@ -231,6 +283,10 @@ export interface ServerToClientEvents {
   auth_refresh_ack: (payload: AuthRefreshAckPayload) => void;
   /** Push a chain-confirmed delivery status change to a delivery room. */
   delivery_status_updated: (payload: DeliveryStatusUpdatedPayload) => void;
+  /** A page of delivery events missed while disconnected. */
+  replay_batch: (payload: ReplayBatchPayload) => void;
+  /** A replay request was refused (bad/stale cursor, not subscribed, ...). */
+  replay_error: (payload: ReplayErrorPayload) => void;
   handoff_event: (payload: HandoffEventPayload) => void;
   /** A chat message broadcast to a delivery room. */
   message: (payload: ChatMessageBroadcast) => void;
@@ -304,6 +360,8 @@ export interface ClientToServerEvents {
   typing: (payload: TypingPayload) => void;
   /** Read receipt for messages in a joined delivery room. */
   read_receipt: (payload: ReadReceiptPayload) => void;
+  /** Resume a delivery's event stream from a cursor after reconnecting. */
+  replay_request: (payload: ReplayRequestPayload) => void;
 }
 
 /**

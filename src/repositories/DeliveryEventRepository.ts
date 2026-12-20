@@ -99,6 +99,26 @@ export class DeliveryEventRepository extends BaseRepository<IDeliveryEvent> {
     }
     return this.paginate({ delivery: deliveryId }, page, limit, { sort: { seq: 1 } });
   }
+
+  /**
+   * Up to `limit` events with `seq > afterSeq`, oldest first.
+   *
+   * Keyset pagination over the unique `(delivery, seq)` index: unlike
+   * skip/limit, a page boundary cannot shift when new events are appended
+   * between requests, which is what makes cursor replay gapless.
+   */
+  async listAfterSeq(
+    deliveryId: string,
+    afterSeq: number,
+    limit: number,
+  ): Promise<IDeliveryEvent[]> {
+    if (!this.isValidId(deliveryId)) return [];
+    return this.model
+      .find({ delivery: deliveryId, seq: { $gt: afterSeq } })
+      .sort({ seq: 1 })
+      .limit(limit)
+      .exec();
+  }
 }
 
 export const deliveryEventRepository = new DeliveryEventRepository();
