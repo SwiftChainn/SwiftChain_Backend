@@ -3,6 +3,8 @@ import { Server as HttpServer } from 'http';
 import env from '../config/env';
 import logger from '../config/logger';
 import { isWebhookSocketForMerchant } from './webhookSocketScope';
+import { presenceService } from './presenceService';
+import { encodeEvent } from './eventContracts';
 import { socketService } from './socket.service';
 import { registerSyncHandler } from './syncHandler';
 import { registerLocationHandler } from './locationHandler';
@@ -128,6 +130,11 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
     // ── pong handler ────────────────────────────────────────────────────────
     socket.on('pong', (payload: PongPayload) => {
       socketService.handlePong(socket, payload);
+    });
+
+    socket.on('presence_subscribe', (userId: string) => {
+      if (typeof userId !== 'string' || !userId.trim()) return;
+      void socket.join(`presence:${userId.trim()}`);
     });
 
     // ── room join tracking ───────────────────────────────────────────────────
@@ -291,6 +298,9 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
   // Capture the live instance so server-side emitters (indexer, jobs) can
   // broadcast without holding a reference to the HTTP server.
   liveServer = io;
+  presenceService.setEmitter((userId, payload) => {
+    io.to(`presence:${userId}`).emit('presence_update', payload);
+  });
 
   logger.info('[Socket] Socket.IO server initialised and health-check loop started');
 
@@ -321,7 +331,9 @@ export function emitDeliveryStatusUpdated(
     );
     return;
   }
-  liveServer.to(`delivery:${deliveryId}`).emit('delivery_status_updated', payload);
+  liveServer
+    .to(`delivery:${deliveryId}`)
+    .emit('delivery_status_updated', encodeEvent('delivery_status_updated', payload));
 }
 
 /** Broadcast a successful or failed handoff verification to the delivery room. */
@@ -332,7 +344,9 @@ export function emitHandoffEvent(deliveryId: string, payload: HandoffEventPayloa
     );
     return;
   }
-  liveServer.to(`delivery:${deliveryId}`).emit('handoff_event', payload);
+  liveServer
+    .to(`delivery:${deliveryId}`)
+    .emit('handoff_event', encodeEvent('handoff_event', payload));
 }
 
 /** Emit an opted-in webhook event only to sockets authenticated as the merchant. */
@@ -349,6 +363,17 @@ export function emitWebhookEvent(merchantId: string, payload: unknown): void {
       socket.emit('webhook_event', payload);
     }
   });
+}
+
+export function emitOnChainEvent(
+  deliveryId: string,
+  family: 'escrow_lock' | 'escrow_release' | 'dispute' | 'reputation',
+  payload: Record<string, unknown>,
+): void {
+  if (!liveServer) return;
+  liveServer
+    .to(`delivery:${deliveryId}`)
+    .emit('onchain_event', encodeEvent('onchain_event', { family, ...payload }));
 }
 
 /**

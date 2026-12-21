@@ -234,6 +234,8 @@ export interface ServerToClientEvents {
   handoff_event: (payload: HandoffEventPayload) => void;
   /** Opted-in merchant webhook event, scoped to that merchant's authenticated sockets. */
   webhook_event: (payload: unknown) => void;
+  presence_update: (payload: unknown) => void;
+  onchain_event: (payload: unknown) => void;
   /** A chat message broadcast to a delivery room. */
   message: (payload: ChatMessageBroadcast) => void;
   /** A participant started/stopped typing in a delivery room. */
@@ -298,6 +300,7 @@ export interface ClientToServerEvents {
   driver_location_update: (payload: DriverLocationUpdatePayload) => void;
   /** Fired by client to submit a refreshed JWT without reconnecting. */
   auth_refresh: (payload: AuthRefreshPayload) => void;
+  presence_subscribe: (userId: string) => void;
   /** Legacy token-refresh event used by older clients. */
   refresh_token: (payload: RefreshTokenPayload) => void;
   /** Send a chat message to a joined delivery room. */

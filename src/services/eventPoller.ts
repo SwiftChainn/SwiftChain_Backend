@@ -36,6 +36,7 @@ import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorre
 import type { SorobanGetEventsRequest } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
 import { contractAbiService } from './contractAbiService';
+import { presenceService } from '../sockets/presenceService';
 import { getEventPayloadSchema, validateSorobanEventPayload } from '../validators/eventSchemas';
 import type { EventFamily } from '../validators/eventSchemas';
 
@@ -586,6 +587,7 @@ export class EventPoller implements EventReplayer {
               payloadHash,
             },
           });
+          await presenceService.onOnChainEvent(target.entityId);
         }
 
         record.status = 'processed';
