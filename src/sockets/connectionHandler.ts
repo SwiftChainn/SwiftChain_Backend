@@ -1,3 +1,4 @@
+import { registerEventFeed } from './eventFeedHandler';
 import { Server as SocketIOServer } from 'socket.io';
 import { Server as HttpServer } from 'http';
 import env from '../config/env';
@@ -76,6 +77,7 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
   });
 
   // ─── Per-connection setup ──────────────────────────────────────────────────
+  registerEventFeed(io);
   io.on('connection', (socket: TypedSocket) => {
     // Record connection in metrics
     socketMetricsService.recordConnection();

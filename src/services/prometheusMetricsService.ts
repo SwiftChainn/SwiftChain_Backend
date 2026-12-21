@@ -1,3 +1,4 @@
+import { operationalMetrics } from './operationalMetrics';
 import mongoose from 'mongoose';
 import { redisClient } from '../config/redis';
 import { getAllCircuitBreakerStatuses } from '../utils/circuitBreaker';
@@ -418,6 +419,7 @@ class PrometheusMetricsService {
       socketMetrics.messageLatencyMs.p99,
     );
 
+    lines.push(...operationalMetrics(labelsToString));
     return lines.join('\n') + '\n';
   }
 }

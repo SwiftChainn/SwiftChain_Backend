@@ -114,6 +114,12 @@ EventLogSchema.index({ status: 1, nextRetryAt: 1 });
 
 // Index for ledger sequence range queries
 EventLogSchema.index({ ledgerSequence: 1, eventType: 1 });
+EventLogSchema.index({
+  contractId: 1,
+  'eventData.network': 1,
+  'eventData.topic': 1,
+  ledgerSequence: 1,
+});
 
 EventLogSchema.pre<IEventLog>('save', function (next) {
   this.updatedAt = new Date();

@@ -8,6 +8,7 @@
  * access or module mocking.
  */
 
+import env from '../../config/env';
 import axios from 'axios';
 import type { Transaction, FeeBumpTransaction, rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
 import {
@@ -236,7 +237,13 @@ export class SdkSorobanRpcClient implements ISorobanRpcClient {
 /** Shared failover client used by production services and the indexer. */
 const configuredRpcUrls = stellarConfig.rpcUrls ?? [stellarConfig.rpcUrl];
 export const defaultSorobanRpcClient: ISorobanRpcClient = new FailoverSorobanRpcClient(
-  configuredRpcUrls.map((url) => ({
+  configuredRpcUrls.map((url, index) => ({
+    budget: {
+      maxInFlight:
+        env.SOROBAN_RPC_MAX_IN_FLIGHT?.[index] ?? env.SOROBAN_RPC_MAX_IN_FLIGHT?.[0] ?? 8,
+      queueDepth: env.SOROBAN_RPC_QUEUE_DEPTH ?? 64,
+      waitTimeoutMs: env.SOROBAN_RPC_QUEUE_TIMEOUT_MS ?? 2000,
+    },
     url,
     client: new SdkSorobanRpcClient(
       url === stellarConfig.rpcUrl ? sorobanRpcClient : createSorobanRpcClientForUrl(url),

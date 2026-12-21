@@ -20,6 +20,10 @@
  * ledger to report indexer lag.
  */
 
+import { EventFeed } from './eventFeed';
+import { measureContractCall } from './operationalMetrics';
+import metrics from './prometheusMetricsService';
+import { RpcBusyError } from './providers/sorobanRpcClient';
 import { createHash } from 'crypto';
 import { rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
 import EventLog, { IEventLog } from '../models/EventLog';
@@ -180,6 +184,11 @@ export const computeEventPayloadHash = (event: StellarRpc.Api.EventResponse): st
 // ─── Poller ────────────────────────────────────────────────────────────────────
 
 export class EventPoller implements EventReplayer {
+  private readonly feeds: EventFeed[];
+  private retryAt = 0;
+  private busyCount = 0;
+  private pageAttempt = 0;
+  private initialLedger?: number;
   private readonly options: EventPollerOptions;
   private readonly subscriptionsByTopic: Map<string, EventSubscription>;
   private readonly filters: SorobanGetEventsRequest['filters'];
@@ -192,6 +201,9 @@ export class EventPoller implements EventReplayer {
 
   constructor(options: EventPollerOptions) {
     this.options = options;
+    this.feeds = options.subscriptions.map(
+      (s) => new EventFeed(s.topic, options.network, options.contractId),
+    );
     this.validatePayloads = options.validatePayloads ?? true;
     this.isPaused = options.isPaused ?? ((): boolean => contractAbiService.isIngestionPaused());
     this.jitterRatio = Math.min(0.5, Math.max(0, options.jitterRatio ?? 0));
@@ -233,9 +245,29 @@ export class EventPoller implements EventReplayer {
    * checkpoint untouched, so the same ledgers are retried on the next cycle.
    */
   async pollOnce(): Promise<PollCycleResult> {
+    for (const feed of this.feeds) feed.register();
+    try {
+      const result = await this.ingestRange();
+      this.busyCount = 0;
+      this.retryAt = 0;
+      return result;
+    } catch (error) {
+      metrics.recordIndexerIngestionError();
+      for (const feed of this.feeds) feed.pause();
+      if (error instanceof RpcBusyError) {
+        this.retryAt =
+          Date.now() +
+          Math.min(30000, this.options.intervalMs * 2 ** Math.min(10, ++this.busyCount));
+      }
+      throw error;
+    }
+  }
+
+  private async ingestRange(): Promise<PollCycleResult> {
     const { network, rpc } = this.options;
 
     if (this.isPaused()) {
+      for (const feed of this.feeds) feed.pause();
       const checkpoint = await IndexerStatus.findOne({ network }).lean();
       const ledger = checkpoint?.lastProcessedLedger ?? 0;
       logger.warn(
@@ -257,7 +289,11 @@ export class EventPoller implements EventReplayer {
 
     const checkpoint = await IndexerStatus.findOne({ network }).lean();
     // With no checkpoint yet, begin at the head rather than replaying history.
-    const fromLedger = checkpoint ? checkpoint.lastProcessedLedger + 1 : toLedger;
+    // Keep the original head if the first page fails before we have a checkpoint.
+    if (!checkpoint) this.initialLedger ??= toLedger;
+    const fromLedger = checkpoint
+      ? checkpoint.lastProcessedLedger + 1
+      : this.initialLedger ?? toLedger;
 
     const { contractId } = this.options;
     const result: PollCycleResult = {
@@ -269,7 +305,9 @@ export class EventPoller implements EventReplayer {
       failed: 0,
     };
 
+    metrics.recordIndexerLedgerProgress(fromLedger - 1, toLedger);
     if (fromLedger > toLedger) {
+      await Promise.all(this.feeds.map((feed) => feed.commit(fromLedger - 1, false)));
       indexerLog(
         'debug',
         '[EventPoller] No new ledgers to ingest',
@@ -312,6 +350,9 @@ export class EventPoller implements EventReplayer {
       { upsert: true },
     );
 
+    this.initialLedger = undefined;
+    metrics.recordIndexerLedgerProgress(toLedger, toLedger);
+    await Promise.all(this.feeds.map((feed) => feed.commit(toLedger, result.fetched > 0)));
     indexerLog(
       'debug',
       '[EventPoller] Checkpoint advanced',
@@ -398,11 +439,18 @@ export class EventPoller implements EventReplayer {
     let cursor: string | undefined;
 
     for (;;) {
-      const page = await rpc.getEvents(
-        cursor
-          ? { filters: this.filters, cursor, limit: this.batchSize }
-          : { filters: this.filters, startLedger: fromLedger, limit: this.batchSize },
+      const page = await measureContractCall(
+        this.options.contractId,
+        'getEvents',
+        () =>
+          rpc.getEvents(
+            cursor
+              ? { filters: this.filters, cursor, limit: this.batchSize }
+              : { filters: this.filters, startLedger: fromLedger, limit: this.batchSize },
+          ),
+        ++this.pageAttempt,
       );
+      this.pageAttempt = 0;
 
       if (page.events.length === 0) return;
 
@@ -413,7 +461,8 @@ export class EventPoller implements EventReplayer {
       }
 
       // A cursor that does not advance would page forever.
-      if (page.cursor === cursor) return;
+      if (page.cursor && page.cursor === cursor) throw new Error('Stalled event cursor');
+      if (!page.cursor) return;
       cursor = page.cursor;
     }
   }
@@ -484,6 +533,8 @@ export class EventPoller implements EventReplayer {
                 contractId: this.options.contractId,
                 eventHash,
                 eventData: {
+                  network: this.options.network,
+                  topic: subscription.topic,
                   eventId: event.id,
                   ledgerClosedAt: event.ledgerClosedAt,
                   payloadHash,
@@ -595,6 +646,7 @@ export class EventPoller implements EventReplayer {
           update: { status: 'processed', processedAt: record.processedAt, eventHash },
         });
         indexerLog('debug', '[EventPoller] Event processed', context, { topic, transactionHash });
+        metrics.recordIndexerEventProcessed(eventType);
         outcomes.push('processed');
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
@@ -613,6 +665,7 @@ export class EventPoller implements EventReplayer {
           transactionHash,
           error: errorMessage,
         });
+        metrics.recordIndexerEventFailed(eventType);
         outcomes.push('failed');
       }
     }
@@ -631,11 +684,13 @@ export class EventPoller implements EventReplayer {
 
   /** Run a cycle unless one is already in flight, and log instead of throwing. */
   private runCycle(): Promise<void> {
+    if (Date.now() < this.retryAt) return Promise.resolve();
     if (!this.inFlight) {
       this.inFlight = this.pollOnce()
         .then(
           () => undefined,
           (error: unknown) => {
+            if (error instanceof RpcBusyError) return;
             indexerLog(
               'error',
               '[EventPoller] Cycle failed',
