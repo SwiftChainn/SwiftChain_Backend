@@ -212,7 +212,8 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
     socket.on('join_room', async (room: string) => {
       if (typeof room !== 'string' || room.trim() === '') return;
 
-      // Every room is a tenant stream; unknown names are refused (no leak).
+      // Only known streams can be joined (delivery/fleet tenant rooms and the
+      // admin channel); unknown names are refused (no leak).
       const deliveryId = parseDeliveryRoom(room) ?? undefined;
       try {
         const tenant = await tenantReady;

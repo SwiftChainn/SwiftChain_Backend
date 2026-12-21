@@ -1,6 +1,10 @@
 import { Types } from 'mongoose';
 import AuditLog from '../models/AuditLog';
 
+/** An ObjectId for a well-formed id, or null so a malformed one never fails the audit write. */
+const toObjectIdOrNull = (id: string): Types.ObjectId | null =>
+  Types.ObjectId.isValid(id) ? new Types.ObjectId(id) : null;
+
 export type HandoffAuditOutcome = 'verified' | 'invalid' | 'expired' | 'reused';
 
 export interface HandoffScanInput {
@@ -40,7 +44,7 @@ export class AuditService {
   async recordAdminChannelAccess(input: AdminChannelAccessInput): Promise<void> {
     await AuditLog.create({
       action: ADMIN_CHANNEL_ACCESS_ACTION,
-      actor: Types.ObjectId.isValid(input.actorId) ? new Types.ObjectId(input.actorId) : null,
+      actor: toObjectIdOrNull(input.actorId),
       targetType: 'SocketChannel',
       targetId: null,
       description: `Admin channel ${input.channel} access ${input.outcome}`,
@@ -59,14 +63,11 @@ export class AuditService {
    * even if the process dies right after the grant.
    */
   async recordStreamAccess(input: StreamAccessInput): Promise<void> {
-    const toObjectId = (id: string): Types.ObjectId | null =>
-      Types.ObjectId.isValid(id) ? new Types.ObjectId(id) : null;
-
     await AuditLog.create({
       action: GLOBAL_STREAM_ACCESS_ACTION,
-      actor: toObjectId(input.actorId),
+      actor: toObjectIdOrNull(input.actorId),
       targetType: input.targetType,
-      targetId: toObjectId(input.targetId),
+      targetId: toObjectIdOrNull(input.targetId),
       description: `Admin subscribed to ${input.stream}`,
       meta: { stream: input.stream, timestamp: new Date().toISOString() },
     });

@@ -456,12 +456,14 @@ const envSchema = z.object({
   SOCKET_TOKEN_CHECK_INTERVAL_MS: z.coerce.number().int().min(1000).default(60000),
   SOCKET_TOKEN_GRACE_PERIOD_MS: z.coerce.number().int().min(0).default(30000),
   SYNC_BATCH_SIZE_LIMIT: z.coerce.number().int().min(1).max(10000).default(500),
-  SOCKET_REPLAY_MAX_BATCH: z.coerce.number().int().min(1).max(1000).default(100),
-  SOCKET_REPLAY_CURSOR_TTL_MS: z.coerce
-    .number()
-    .int()
-    .min(1000)
-    .default(24 * 60 * 60 * 1000),
+  SOCKET_REPLAY_MAX_BATCH: numeric(z.coerce.number().int().min(1).max(1000).default(100)),
+  SOCKET_REPLAY_CURSOR_TTL_MS: numeric(
+    z.coerce
+      .number()
+      .int()
+      .min(1000)
+      .default(24 * 60 * 60 * 1000),
+  ),
   SOCKET_MAX_TOPICS_PER_CONNECTION: numeric(z.coerce.number().int().min(1).max(1000).default(50)),
   SOCKET_MAX_MESSAGES_PER_SECOND: numeric(z.coerce.number().int().min(1).max(1000).default(20)),
   SOCKET_MESSAGE_BURST: numeric(z.coerce.number().int().min(1).max(10000).default(40)),

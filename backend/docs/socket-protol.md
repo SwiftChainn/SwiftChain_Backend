@@ -622,7 +622,10 @@ interface SyncItemResult {
 
 ## `delivery_status_updated`
 
-Broadcast to `delivery:<deliveryId>` whenever a delivery milestone is recorded.
+Pushed to the delivery's tenant whenever its status changes: participants in
+`delivery:<deliveryId>` and operators in the owning fleet's `fleet:<fleetId>`
+stream. Each frame is filtered per recipient (see
+[Multi-Tenant Isolation](#multi-tenant-isolation)).
 
 Payload:
 
@@ -638,7 +641,16 @@ interface DeliveryStatusUpdatedPayload {
 }
 ```
 
-Clients should persist the latest `cursor` per delivery.
+There are two sources:
+
+- **Recorded milestones** (status transitions made by the API) carry `event`,
+  `seq`, `occurredAt` and `cursor`. They are part of the replayable log, so
+  clients should persist the latest `cursor` per delivery.
+- **Chain-confirmed status pushes** from the escrow indexer carry only
+  `contractId`, `deliveryId` and `status`. They are not written to the
+  milestone log, so they have no `seq` or `cursor` and cannot be recovered with
+  `replay_request`. Apply them as they arrive. Don't use them to advance a
+  replay cursor or for `seq`-based de-duplication.
 
 ---
 
@@ -1033,10 +1045,12 @@ user. Each exemption is logged and counted in `exemptionsGranted`.
 # Reconnect Replay
 
 Delivery milestones are stored in an append-only log with a gapless `seq` per
-delivery. Each live `delivery_status_updated` carries a signed `cursor` marking
-the position of that event in the log. After a disconnect, a client sends its
-last cursor to receive exactly the events it missed, in order, with no
-duplicates and no gaps.
+delivery. Each live `delivery_status_updated` raised for a recorded milestone
+carries a signed `cursor` marking the position of that event in the log. After a
+disconnect, a client sends its last cursor to receive exactly the milestones it
+missed, in order, with no duplicates and no gaps. Chain-confirmed status pushes
+from the indexer are outside this log and are not replayed (see
+[`delivery_status_updated`](#delivery_status_updated)).
 
 ```text
 Connection restored

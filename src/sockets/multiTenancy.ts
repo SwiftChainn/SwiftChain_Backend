@@ -11,7 +11,7 @@ import {
 } from '../repositories/FleetRepository';
 import { UserRepository, userRepository } from '../repositories/UserRepository';
 import { AuditService, auditService } from '../services/auditService';
-import { deliveryRoom } from './location.service';
+import { DELIVERY_ROOM_PREFIX, deliveryRoom } from './location.service';
 import { pendingOutboundFrames, StreamRateLimiter, streamRateLimiter } from './rateLimit';
 import {
   ClientToServerEvents,
@@ -45,7 +45,6 @@ import {
  */
 
 export const FLEET_ROOM_PREFIX = 'fleet:';
-const DELIVERY_ROOM_PREFIX = 'delivery:';
 
 export const fleetRoom = (fleetId: string): string => `${FLEET_ROOM_PREFIX}${fleetId}`;
 

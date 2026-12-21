@@ -20,7 +20,9 @@ export interface DeliveryStatusUpdatedPayload {
   /**
    * Opaque replay cursor positioned at this event. A client that disconnects
    * sends the last one it received in `replay_request` to recover exactly the
-   * events it missed. Absent when the milestone could not be recorded.
+   * events it missed. Absent when the milestone could not be recorded, and
+   * on chain-confirmed pushes from the escrow indexer, which are not part of
+   * the replayable milestone log.
    */
   cursor?: string;
 }

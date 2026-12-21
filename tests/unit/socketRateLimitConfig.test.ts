@@ -70,6 +70,13 @@ describe('socket rate-limit configuration', () => {
     await expect(loadEnv({ [name]: value })).rejects.toThrow('process.exit called');
   });
 
+  it('falls back to the reconnect-replay defaults when those settings are blank', async () => {
+    const env = await loadEnv({ SOCKET_REPLAY_MAX_BATCH: '', SOCKET_REPLAY_CURSOR_TTL_MS: ' ' });
+
+    expect(env.SOCKET_REPLAY_MAX_BATCH).toBe(100);
+    expect(env.SOCKET_REPLAY_CURSOR_TTL_MS).toBe(24 * 60 * 60 * 1000);
+  });
+
   it('rejects a burst lower than the sustained rate', async () => {
     await expect(
       loadEnv({ SOCKET_MAX_MESSAGES_PER_SECOND: '30', SOCKET_MESSAGE_BURST: '10' }),
