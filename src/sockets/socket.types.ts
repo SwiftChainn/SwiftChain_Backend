@@ -232,6 +232,8 @@ export interface ServerToClientEvents {
   /** Push a chain-confirmed delivery status change to a delivery room. */
   delivery_status_updated: (payload: DeliveryStatusUpdatedPayload) => void;
   handoff_event: (payload: HandoffEventPayload) => void;
+  /** Opted-in merchant webhook event, scoped to that merchant's authenticated sockets. */
+  webhook_event: (payload: unknown) => void;
   /** A chat message broadcast to a delivery room. */
   message: (payload: ChatMessageBroadcast) => void;
   /** A participant started/stopped typing in a delivery room. */

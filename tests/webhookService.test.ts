@@ -8,6 +8,7 @@ import {
   WebhookDeliveryStatus,
 } from '../src/models/WebhookDeliveryAttempt';
 import { IDelivery, DeliveryStatus } from '../src/models/Delivery';
+import { webhookSocketBridge } from '../src/services/webhookSocketBridge';
 
 jest.mock('axios');
 const mockedAxios = axios as jest.Mocked<typeof axios>;
@@ -40,6 +41,34 @@ describe('WebhookService - Versioning and Batching (Issue #243)', () => {
   });
 
   describe('Webhook Registration & allowBatch', () => {
+    it('delivers opted-in socket and HTTP events concurrently', async () => {
+      const { webhook } = await webhookService.registerWebhook({
+        merchantId,
+        url: 'https://merchant.example.com/concurrent',
+        events: [WebhookEvent.DELIVERY_COMPLETED],
+        socketEnabled: true,
+      });
+      const bridgeSpy = jest
+        .spyOn(webhookSocketBridge, 'deliver')
+        .mockResolvedValue(true);
+      mockedAxios.post.mockResolvedValueOnce({ status: 200, data: { ok: true } });
+
+      const delivery = {
+        _id: new Types.ObjectId(),
+        sender: new Types.ObjectId(merchantId),
+        trackingNumber: 'TRK-CONCURRENT',
+        status: DeliveryStatus.COMPLETED,
+        driverId: 'DRV-CONCURRENT',
+      } as unknown as IDelivery;
+
+      await webhookService.dispatchDeliveryEvent(delivery, DeliveryStatus.COMPLETED);
+
+      expect(bridgeSpy).toHaveBeenCalledTimes(1);
+      expect(bridgeSpy.mock.calls[0][0]._id.toString()).toBe(webhook._id.toString());
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+      bridgeSpy.mockRestore();
+    });
+
     it('registers a webhook with allowBatch flag set to true', async () => {
       const { webhook, secret } = await webhookService.registerWebhook({
         merchantId,

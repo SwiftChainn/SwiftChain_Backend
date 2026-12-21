@@ -2,6 +2,7 @@ import { Server as SocketIOServer } from 'socket.io';
 import { Server as HttpServer } from 'http';
 import env from '../config/env';
 import logger from '../config/logger';
+import { isWebhookSocketForMerchant } from './webhookSocketScope';
 import { socketService } from './socket.service';
 import { registerSyncHandler } from './syncHandler';
 import { registerLocationHandler } from './locationHandler';
@@ -332,6 +333,22 @@ export function emitHandoffEvent(deliveryId: string, payload: HandoffEventPayloa
     return;
   }
   liveServer.to(`delivery:${deliveryId}`).emit('handoff_event', payload);
+}
+
+/** Emit an opted-in webhook event only to sockets authenticated as the merchant. */
+export function emitWebhookEvent(merchantId: string, payload: unknown): void {
+  if (!liveServer) {
+    logger.warn(
+      `[Socket] webhook_event dropped for merchant=${merchantId} — Socket.IO server not initialised`,
+    );
+    return;
+  }
+
+  liveServer.sockets.sockets.forEach((socket) => {
+    if (isWebhookSocketForMerchant(socket.data.userId, merchantId)) {
+      socket.emit('webhook_event', payload);
+    }
+  });
 }
 
 /**
