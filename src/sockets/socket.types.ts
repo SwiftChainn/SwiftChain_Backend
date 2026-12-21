@@ -64,6 +64,56 @@ export type ReplayErrorCode =
   | 'HISTORY_GAP'
   | 'INTERNAL';
 
+// ─── Admin live channel types ────────────────────────────────────────────────
+
+/**
+ * Envelope shared by every admin-channel frame. `version` changes only on a
+ * breaking payload change. `seq` increases by one per frame on the channel,
+ * so a gap means frames were dropped (e.g. backlog).
+ */
+export interface AdminFrameEnvelope {
+  version: 1;
+  seq: number;
+  network: string;
+  /** When the underlying metric changed (ISO 8601). */
+  observedAt: string;
+}
+
+/** Ingestion lag: how far the indexer checkpoint trails the network head. */
+export interface IndexerLagFrame extends AdminFrameEnvelope {
+  source: 'poller' | 'monitor';
+  processedLedger: number;
+  networkLedger: number;
+  lagLedgers: number;
+  thresholdLedgers: number;
+  breached: boolean;
+}
+
+/** One poll cycle's outcome, plus process-lifetime totals by event type. */
+export interface IndexerProcessedFrame extends AdminFrameEnvelope {
+  fromLedger: number;
+  toLedger: number;
+  fetched: number;
+  processed: number;
+  duplicates: number;
+  failed: number;
+  totals: {
+    processed: Record<string, number>;
+    failed: Record<string, number>;
+  };
+}
+
+/** An ingestion failure, a handler failure, a paused pipeline or a failed lag check. */
+export interface IndexerErrorFrame extends AdminFrameEnvelope {
+  kind: 'cycle_failed' | 'handler_failed' | 'ingestion_paused' | 'lag_check_failed';
+  message: string;
+  eventType?: string;
+  ledger?: number;
+  transactionHash?: string;
+  /** Process-lifetime count of failed poll cycles. */
+  ingestionErrorsTotal: number;
+}
+
 // ─── Rate limit types ────────────────────────────────────────────────────────
 
 export type RateLimitViolationCode =
@@ -314,6 +364,12 @@ export interface ServerToClientEvents {
   replay_error: (payload: ReplayErrorPayload) => void;
   /** A per-connection budget (topics, message rate, backlog) was exceeded. */
   rate_limit_error: (payload: RateLimitErrorPayload) => void;
+  /** Admin live channel: indexer lag. */
+  indexer_lag: (payload: IndexerLagFrame) => void;
+  /** Admin live channel: poll-cycle processed counts. */
+  indexer_processed: (payload: IndexerProcessedFrame) => void;
+  /** Admin live channel: ingestion errors. */
+  indexer_error: (payload: IndexerErrorFrame) => void;
   handoff_event: (payload: HandoffEventPayload) => void;
   /** A chat message broadcast to a delivery room. */
   message: (payload: ChatMessageBroadcast) => void;

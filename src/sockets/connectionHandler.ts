@@ -30,6 +30,7 @@ import {
   tenantIsolationService,
 } from './multiTenancy';
 import { createInboundRateLimiter, joinedTopicCount, streamRateLimiter } from './rateLimit';
+import { ADMIN_INDEXER_ROOM, AdminJoinDenialReason, adminChannel } from './adminChannel';
 import jwt from 'jsonwebtoken';
 
 const DELIVERY_ROOM_PREFIX = 'delivery:';
@@ -41,10 +42,11 @@ const parseDeliveryRoom = (room: string): string | null =>
   room.startsWith(DELIVERY_ROOM_PREFIX) ? room.slice(DELIVERY_ROOM_PREFIX.length) : null;
 
 /** Client-facing explanation for a refused `join_room`. */
-const JOIN_DENIAL_MESSAGES: Record<AccessDenialReason, string> = {
+const JOIN_DENIAL_MESSAGES: Record<AccessDenialReason | AdminJoinDenialReason, string> = {
   unauthenticated: 'Authentication required',
   unknown_scope: 'Unknown or unavailable stream',
   not_a_member: 'Not a member of this stream',
+  not_admin: 'Admin role required',
   audit_unavailable: 'Unable to join room',
 };
 
@@ -213,10 +215,12 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
       // Every room is a tenant stream; unknown names are refused (no leak).
       const deliveryId = parseDeliveryRoom(room) ?? undefined;
       try {
-        const decision = await tenantIsolationService.authorizeSubscription(
-          await tenantReady,
-          room,
-        );
+        const tenant = await tenantReady;
+        // The admin live channel has its own gate: a fresh DB role check plus an audit entry.
+        const decision =
+          room === ADMIN_INDEXER_ROOM
+            ? await adminChannel.authorizeJoin(socket.data.userId)
+            : await tenantIsolationService.authorizeSubscription(tenant, room);
         if (!decision.allowed) {
           socket.emit('chat_error', {
             event: 'join_room',
@@ -252,6 +256,9 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
       socket.join(room);
       socketService.trackRoomJoin(socket.id, room);
       logger.info(`[Socket] id=${socket.id} joined room="${room}"`);
+
+      // Give a newly joined admin the current picture instead of a blank dashboard.
+      if (room === ADMIN_INDEXER_ROOM) adminChannel.sendSnapshot(socket);
     });
 
     // ── delivery-scoped chat ─────────────────────────────────────────────────
@@ -386,6 +393,9 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
   // ─── Application-level health checks ──────────────────────────────────────
   socketService.startHealthChecks(io);
 
+  // ─── Admin live channel (indexer health) ──────────────────────────────────
+  adminChannel.attach(io);
+
   // Capture the live instance so server-side emitters (indexer, jobs) can
   // broadcast without holding a reference to the HTTP server.
   liveServer = io;
@@ -448,6 +458,7 @@ export function emitHandoffEvent(deliveryId: string, payload: HandoffEventPayloa
  */
 export async function shutdownSocketServer(io: TypedServer): Promise<void> {
   socketService.stopHealthChecks();
+  adminChannel.detach();
 
   // Drop the emit target first so a late in-flight emit logs instead of
   // writing to a closing server.

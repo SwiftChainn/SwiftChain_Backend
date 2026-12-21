@@ -36,6 +36,8 @@ import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorre
 import type { SorobanGetEventsRequest } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
 import { contractAbiService } from './contractAbiService';
+import { indexerTelemetryService } from './indexerTelemetryService';
+import { prometheusMetricsService } from './prometheusMetricsService';
 import { getEventPayloadSchema, validateSorobanEventPayload } from '../validators/eventSchemas';
 import type { EventFamily } from '../validators/eventSchemas';
 
@@ -242,6 +244,12 @@ export class EventPoller implements EventReplayer {
         `[EventPoller] Ingestion paused due to contract ABI mismatch — network=${network} ` +
           `checkpoint=${ledger}`,
       );
+      indexerTelemetryService.publishFailure({
+        kind: 'ingestion_paused',
+        network,
+        message: 'Ingestion paused due to contract ABI mismatch',
+        ledger,
+      });
       return {
         fromLedger: ledger,
         toLedger: ledger,
@@ -258,6 +266,7 @@ export class EventPoller implements EventReplayer {
     const checkpoint = await IndexerStatus.findOne({ network }).lean();
     // With no checkpoint yet, begin at the head rather than replaying history.
     const fromLedger = checkpoint ? checkpoint.lastProcessedLedger + 1 : toLedger;
+    this.reportLag(checkpoint?.lastProcessedLedger ?? null, toLedger);
 
     const { contractId } = this.options;
     const result: PollCycleResult = {
@@ -327,7 +336,43 @@ export class EventPoller implements EventReplayer {
       { network, ...result },
     );
 
+    prometheusMetricsService.recordIndexerLedgerProgress(toLedger);
+    if (result.fetched > 0) {
+      const { fetched, processed, duplicates, failed } = result;
+      indexerTelemetryService.publishProcessed({
+        network,
+        fromLedger,
+        toLedger,
+        fetched,
+        processed,
+        duplicates,
+        failed,
+      });
+    }
+
     return result;
+  }
+
+  /**
+   * Record the lag observed at the start of a cycle: how far the checkpoint
+   * trailed the network head before this cycle caught up.
+   */
+  private reportLag(checkpoint: number | null, networkLedger: number): void {
+    // No checkpoint yet means ingestion starts at the head: nothing is behind.
+    const processedLedger = checkpoint ?? networkLedger;
+    const lagLedgers = Math.max(0, networkLedger - processedLedger);
+    const thresholdLedgers = env.INDEXER_LAG_ALERT_THRESHOLD;
+
+    prometheusMetricsService.recordIndexerLedgerProgress(processedLedger, networkLedger);
+    indexerTelemetryService.publishLag({
+      source: 'poller',
+      network: this.options.network,
+      processedLedger,
+      networkLedger,
+      lagLedgers,
+      thresholdLedgers,
+      breached: lagLedgers > thresholdLedgers,
+    });
   }
 
   /**
@@ -595,9 +640,19 @@ export class EventPoller implements EventReplayer {
           update: { status: 'processed', processedAt: record.processedAt, eventHash },
         });
         indexerLog('debug', '[EventPoller] Event processed', context, { topic, transactionHash });
+        prometheusMetricsService.recordIndexerEventProcessed(eventType);
         outcomes.push('processed');
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
+        prometheusMetricsService.recordIndexerEventFailed(eventType);
+        indexerTelemetryService.publishFailure({
+          kind: 'handler_failed',
+          network: this.options.network,
+          message: errorMessage,
+          eventType,
+          ledger: event.ledger,
+          transactionHash,
+        });
         record.status = 'failed';
         statusUpdates.set(key, {
           _id: record._id,
@@ -636,15 +691,19 @@ export class EventPoller implements EventReplayer {
         .then(
           () => undefined,
           (error: unknown) => {
+            const message = error instanceof Error ? error.message : String(error);
             indexerLog(
               'error',
               '[EventPoller] Cycle failed',
               { contractId: this.options.contractId },
-              {
-                network: this.options.network,
-                error: error instanceof Error ? error.message : String(error),
-              },
+              { network: this.options.network, error: message },
             );
+            prometheusMetricsService.recordIndexerIngestionError();
+            indexerTelemetryService.publishFailure({
+              kind: 'cycle_failed',
+              network: this.options.network,
+              message,
+            });
           },
         )
         .finally(() => {

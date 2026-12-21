@@ -14,6 +14,8 @@ src/sockets/syncHandler.ts
 src/sockets/socket.service.ts
 src/sockets/sync.service.ts
 src/sockets/multiTenancy.ts
+src/sockets/adminChannel.ts
+src/services/indexerTelemetryService.ts
 src/sockets/rateLimit.ts
 src/sockets/replayHandler.ts
 src/sockets/replay.service.ts
@@ -182,6 +184,7 @@ and anonymous users get no tenant context, so every stream is refused.
 |---|---|
 | `delivery:<id>` | The delivery's participants: sender, recipient, customer account and assigned driver |
 | `fleet:<id>` | Operators of that active fleet (owner, `admin`, `viewer`). Drivers are not operators. |
+| `admin:indexer` | Active platform admins only; see [Admin Live Channel](#admin-live-channel) |
 | Anything else | Refused as unknown scope |
 
 Platform admins (`role: admin`) may subscribe to any delivery or fleet stream.
@@ -884,6 +887,100 @@ A queued message is removed when the client acknowledges it with a non-null/non-
 
 ---
 
+# Admin Live Channel
+
+Implementation: `src/sockets/adminChannel.ts` (relay) and
+`src/services/indexerTelemetryService.ts` (metric updates).
+
+Admins can watch indexer health live instead of polling the monitor
+endpoints:
+
+```ts
+socket.emit('join_room', 'admin:indexer');
+socket.on('indexer_lag', (frame) => {});
+socket.on('indexer_processed', (frame) => {});
+socket.on('indexer_error', (frame) => {});
+```
+
+## Access
+
+- **Role check at join.** Each join re-reads the user's role and status from
+  the database. Only active `admin` accounts are admitted, so an admin who was
+  demoted or suspended is refused right away.
+- **Audit.** Every join attempt with a known user is written to the audit log
+  (`socket.admin_channel.access`, with `outcome` `granted` or `denied`). If the
+  audit entry for a grant cannot be written, the join is refused.
+- **Refusals.** A refused join emits `chat_error` (`event: 'join_room'`) and
+  logs a warning.
+- **Per-frame check.** Each frame re-checks the recipient's connect-time admin
+  context. A socket that got into the room any other way receives nothing and
+  is removed.
+- **Limits.** The room counts toward the topic budget, and frames respect the
+  per-connection backlog cap.
+
+## Cadence
+
+The channel has no timer. The event poller and the lag monitor publish to the
+telemetry hub when a metric actually changes, and each change becomes one frame:
+
+| Frame | Published when |
+|---|---|
+| `indexer_lag` (`source: 'poller'`) | A poll cycle reads the network head. The lag is how far the checkpoint trailed it. |
+| `indexer_lag` (`source: 'monitor'`) | The periodic lag check compares the DB checkpoint with the RPC head |
+| `indexer_processed` | A poll cycle that fetched events completes |
+| `indexer_error` | A poll cycle fails, a handler fails, ingestion is paused (ABI mismatch), or a lag check fails |
+
+A newly joined admin immediately receives the latest `indexer_lag` and
+`indexer_processed` frames, if any have been published.
+
+## Payloads
+
+Every frame carries a versioned envelope. `version` changes only on a breaking
+payload change. `seq` increases by one per frame on the channel, so a gap means
+frames were dropped.
+
+```ts
+interface AdminFrameEnvelope {
+  version: 1;
+  seq: number;
+  network: string;
+  observedAt: string; // when the metric changed
+}
+
+interface IndexerLagFrame extends AdminFrameEnvelope {
+  source: 'poller' | 'monitor';
+  processedLedger: number;
+  networkLedger: number;
+  lagLedgers: number;
+  thresholdLedgers: number; // INDEXER_LAG_ALERT_THRESHOLD
+  breached: boolean;
+}
+
+interface IndexerProcessedFrame extends AdminFrameEnvelope {
+  fromLedger: number;
+  toLedger: number; // checkpoint after the cycle
+  fetched: number;
+  processed: number;
+  duplicates: number;
+  failed: number;
+  totals: { processed: Record<string, number>; failed: Record<string, number> };
+}
+
+interface IndexerErrorFrame extends AdminFrameEnvelope {
+  kind: 'cycle_failed' | 'handler_failed' | 'ingestion_paused' | 'lag_check_failed';
+  message: string; // truncated to 500 characters
+  eventType?: string;
+  ledger?: number;
+  transactionHash?: string;
+  ingestionErrorsTotal: number;
+}
+```
+
+The `totals` and `ingestionErrorsTotal` fields use the same counters as the
+`indexer_*` Prometheus metrics on `/metrics`.
+
+---
+
 # Rate Limits
 
 Implementation: `src/sockets/rateLimit.ts`.
@@ -1030,6 +1127,8 @@ src/sockets/syncHandler.ts
 src/sockets/socket.service.ts
 src/sockets/sync.service.ts
 src/sockets/multiTenancy.ts
+src/sockets/adminChannel.ts
+src/services/indexerTelemetryService.ts
 src/sockets/rateLimit.ts
 src/sockets/replayHandler.ts
 src/sockets/replay.service.ts

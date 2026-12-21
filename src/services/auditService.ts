@@ -23,8 +23,35 @@ export interface StreamAccessInput {
   targetId: string;
 }
 
+/** Audit action recorded for every attempt to join an admin-only live channel. */
+export const ADMIN_CHANNEL_ACCESS_ACTION = 'socket.admin_channel.access';
+
+export interface AdminChannelAccessInput {
+  actorId: string;
+  channel: string;
+  outcome: 'granted' | 'denied';
+  reason?: string;
+}
+
 export class AuditService {
   private queue: Array<Record<string, unknown>> = [];
+
+  /** Record an attempt to join an admin-only channel, granted or denied. */
+  async recordAdminChannelAccess(input: AdminChannelAccessInput): Promise<void> {
+    await AuditLog.create({
+      action: ADMIN_CHANNEL_ACCESS_ACTION,
+      actor: Types.ObjectId.isValid(input.actorId) ? new Types.ObjectId(input.actorId) : null,
+      targetType: 'SocketChannel',
+      targetId: null,
+      description: `Admin channel ${input.channel} access ${input.outcome}`,
+      meta: {
+        channel: input.channel,
+        outcome: input.outcome,
+        reason: input.reason ?? null,
+        timestamp: new Date().toISOString(),
+      },
+    });
+  }
 
   /**
    * Record a platform admin subscribing to another tenant's event stream.
