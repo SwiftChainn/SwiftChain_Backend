@@ -9,6 +9,7 @@ import { UserRole } from '../interfaces/IUser';
 import { buildQueryOptions } from '../middlewares/queryMiddleware';
 import { QueryFeatureConfig } from '../types/query';
 import { searchAdminDrivers } from '../controllers/adminDriverSearchController';
+import { adminIndexerController } from '../controllers/adminIndexerController';
 
 const router = Router();
 
@@ -445,5 +446,7 @@ router.get(
   '/explorer/entities/:entityType/:entityId',
   eventLogController.getEventsForEntity.bind(eventLogController),
 );
+
+router.post('/indexer/dry-run', adminIndexerController.dryRun.bind(adminIndexerController));
 
 export default router;

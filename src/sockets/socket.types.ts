@@ -1,4 +1,5 @@
 import { Socket } from 'socket.io';
+import type { EventFeedFrame } from '../services/eventFeedService';
 
 /**
  * Payload broadcast to a delivery room when the escrow indexer confirms a
@@ -232,6 +233,7 @@ export interface ServerToClientEvents {
   /** Push a chain-confirmed delivery status change to a delivery room. */
   delivery_status_updated: (payload: DeliveryStatusUpdatedPayload) => void;
   handoff_event: (payload: HandoffEventPayload) => void;
+  feed_frame: (payload: EventFeedFrame) => void;
   /** A chat message broadcast to a delivery room. */
   message: (payload: ChatMessageBroadcast) => void;
   /** A participant started/stopped typing in a delivery room. */
@@ -304,6 +306,10 @@ export interface ClientToServerEvents {
   typing: (payload: TypingPayload) => void;
   /** Read receipt for messages in a joined delivery room. */
   read_receipt: (payload: ReadReceiptPayload) => void;
+  /** Subscribe to snapshot + live event feed topics. */
+  subscribe_feed: (payload: { topics: string[]; pageSize?: number }) => void;
+  /** Unsubscribe from event feed topics. */
+  unsubscribe_feed: (payload?: { topics?: string[] }) => void;
 }
 
 /**

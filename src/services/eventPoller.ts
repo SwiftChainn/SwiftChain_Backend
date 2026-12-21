@@ -106,6 +106,24 @@ export interface PollCycleResult {
   failed: number;
 }
 
+export interface DryRunPreviewItem {
+  ledgerSequence: number;
+  txHash: string;
+  topic: string;
+  eventType: IndexedEventType;
+  summary: string;
+}
+
+export interface DryRunPollResult {
+  dryRun: true;
+  fromLedger: number;
+  toLedger: number;
+  fetched: number;
+  matched: number;
+  truncated: boolean;
+  events: DryRunPreviewItem[];
+}
+
 type EventOutcome = 'processed' | 'duplicates' | 'failed';
 const MAX_EVENTS_PER_INGEST_BATCH = 100;
 
@@ -226,6 +244,66 @@ export class EventPoller implements EventReplayer {
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+  }
+
+  /**
+   * Run a dry-run poll cycle against Soroban RPC without persisting EventLog
+   * entries, dispatching handlers, or advancing IndexerStatus checkpoints.
+   */
+  async dryRunPoll(options?: {
+    fromLedger?: number;
+    toLedger?: number;
+    maxPreview?: number;
+  }): Promise<DryRunPollResult> {
+    const { network, rpc } = this.options;
+    const maxPreview = Math.min(Math.max(1, options?.maxPreview ?? 50), 200);
+
+    let toLedger = options?.toLedger;
+    if (toLedger === undefined) {
+      const latest = await rpc.getLatestLedger();
+      toLedger = latest.sequence;
+    }
+
+    let fromLedger = options?.fromLedger;
+    if (fromLedger === undefined) {
+      const checkpoint = await IndexerStatus.findOne({ network }).lean();
+      fromLedger = checkpoint ? checkpoint.lastProcessedLedger + 1 : toLedger;
+    }
+
+    const result: DryRunPollResult = {
+      dryRun: true,
+      fromLedger,
+      toLedger,
+      fetched: 0,
+      matched: 0,
+      truncated: false,
+      events: [],
+    };
+
+    if (fromLedger > toLedger) {
+      return result;
+    }
+
+    for await (const event of this.fetchEvents(fromLedger, toLedger)) {
+      result.fetched += 1;
+      const subscription = this.subscriptionForEvent(event);
+      if (!subscription) continue;
+
+      result.matched += 1;
+      if (result.events.length < maxPreview) {
+        result.events.push({
+          ledgerSequence: event.ledger,
+          txHash: event.txHash,
+          topic: subscription.topic,
+          eventType: subscription.eventType,
+          summary: `${subscription.eventType}:${subscription.topic}@${event.ledger}`,
+        });
+      } else {
+        result.truncated = true;
+      }
+    }
+
+    return result;
   }
 
   /**
@@ -703,6 +781,12 @@ export const startEventPoller = (): void => {
  * configured, since there is then nothing to replay against.
  */
 export const getEventReplayer = (): EventReplayer | null => {
+  if (activePoller) return activePoller;
+  if (!escrowIndexerConfig.contractId) return null;
+  return createDefaultPoller();
+};
+
+export const getDryRunPoller = (): EventPoller | null => {
   if (activePoller) return activePoller;
   if (!escrowIndexerConfig.contractId) return null;
   return createDefaultPoller();
