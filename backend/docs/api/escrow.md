@@ -277,6 +277,65 @@ Stellar transaction signature. The delivery timeline's `escrow_verified` and
 `escrow_released` entries attach this same object at
 `payload.escrowVerification`.
 
+## Public Escrow Proof Tokens
+
+A delivery participant (or an admin) can share an escrow's on-chain status with
+someone who has no account, such as an audit party, through a signed proof
+token. The public endpoint serves the signed verification payload captured
+when the token was issued, so the response is immutable and its attestation
+can be checked by anyone holding the signing key.
+
+### Issue a Proof Token
+
+`POST /api/v1/escrow/:escrowId/proof-tokens` (JWT required; `:escrowId` is the
+MongoDB id or the contract id)
+
+```json
+{
+  "success": true,
+  "data": {
+    "token": "eyJ2IjoxLCJ0aWQiOi4uLn0.3f9c…",
+    "tokenId": "6f1d6a1e-0c1f-4f7e-9a51-0e2b6a7b8c9d",
+    "url": "https://api.swiftchain.app/api/v1/public/escrow-proofs/eyJ2IjoxLCJ0aWQiOi4uLn0.3f9c…",
+    "expiresAt": "2026-12-29T10:00:00.000Z"
+  }
+}
+```
+
+**Responses:** `201` token issued; `401` missing or invalid JWT; `403` caller is
+not a participant of the escrow's delivery; `404` escrow not found; `409` the
+verification is stale and cannot be attested; `503` Soroban RPC unavailable or
+`ESCROW_VERIFICATION_SIGNING_SECRET` not configured.
+
+The token is `<base64url claims>.<hex HMAC-SHA256>`. The claims bind a random
+token id to the escrow and an expiry. Only the token id is stored, never the
+token itself. Lifetime: `ESCROW_PROOF_TOKEN_TTL_SECONDS` (default 7 days).
+
+### Revoke a Proof Token
+
+`DELETE /api/v1/escrow/:escrowId/proof-tokens/:tokenId` (JWT required)
+
+Only the issuer or an admin can revoke. Revoking again is a no-op that returns
+the original `revokedAt`.
+
+**Responses:** `200` `{ tokenId, revokedAt }`; `403` not the issuer or an admin;
+`404` escrow or token not found.
+
+### Verify with a Proof Token (no auth)
+
+`GET /api/v1/public/escrow-proofs/:token`
+
+Returns the `EscrowVerificationResponse` v1 DTO captured at issue time, and
+nothing else: no participant, delivery, contract or wallet fields. Before
+serving the stored payload, its attestation is checked again. Responses carry
+`Cache-Control: no-store` and `Referrer-Policy: no-referrer`. The endpoint is
+rate limited per IP (`ESCROW_PROOF_RATE_LIMIT_MAX` requests per 15 minutes,
+default 60).
+
+**Responses:** `200` signed DTO; `404` malformed, tampered or unknown token
+(same message for each); `410` token expired or revoked; `429` rate limit
+exceeded; `500` the stored payload failed its attestation check.
+
 ## Escrow Webhooks
 
 Merchant webhook subscriptions may include `escrow.verified` and

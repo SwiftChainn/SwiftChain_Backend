@@ -195,15 +195,33 @@ export class EscrowVerificationService {
 
       attestation = {
         algorithm: 'HMAC-SHA256',
-        signature: crypto
-          .createHmac('sha256', this.signingSecret)
-          .update(JSON.stringify(unsigned))
-          .digest('hex'),
+        signature: this.sign(unsigned),
         signedAt: verifiedAt,
       };
     }
 
     return serializeEscrowVerificationResponse({ ...unsigned, attestation });
+  }
+
+  /**
+   * True when `response` carries an attestation this service signed over
+   * exactly its current fields. Used to re-check stored payloads before they
+   * are served again (e.g. public proof tokens).
+   */
+  hasValidAttestation(response: EscrowVerificationResponse): boolean {
+    const { attestation, ...unsigned } = response;
+    if (!attestation || attestation.algorithm !== 'HMAC-SHA256') return false;
+    if (this.signingSecret.length < 32) return false;
+    const expected = Buffer.from(this.sign(unsigned), 'hex');
+    const actual = Buffer.from(attestation.signature, 'hex');
+    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+  }
+
+  private sign(unsigned: Omit<EscrowVerificationResponse, 'attestation'>): string {
+    return crypto
+      .createHmac('sha256', this.signingSecret)
+      .update(JSON.stringify(unsigned))
+      .digest('hex');
   }
 
   private selectProofTransaction(escrow: IEscrow): IEscrow['transactions'][number] | undefined {

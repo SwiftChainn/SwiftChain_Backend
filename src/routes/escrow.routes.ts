@@ -4,6 +4,7 @@ import validate from '../middleware/validate';
 import { requireIdempotencyKey } from '../middlewares/idempotency';
 import { fundEscrowBodySchema } from '../validators/escrowValidator';
 import authenticate from '../middleware/authenticate';
+import { issueEscrowProofToken, revokeEscrowProofToken } from '../controllers/escrowController';
 
 /**
  * Escrow routes.
@@ -17,6 +18,8 @@ import authenticate from '../middleware/authenticate';
  *   GET  /api/v1/escrow/:escrowId/verification — canonical verification DTO
  *   POST /api/v1/escrow/sync                  — manually trigger an escrow_funded indexer poll
  *   POST /api/v1/escrow/release               — release an escrow with distributed locking
+ *   POST   /api/v1/escrow/:escrowId/proof-tokens          — issue a public proof token
+ *   DELETE /api/v1/escrow/:escrowId/proof-tokens/:tokenId — revoke a public proof token
  */
 const router = Router();
 
@@ -191,5 +194,7 @@ router.get('/contract/:contractId', escrowController.getByContract.bind(escrowCo
 router.get('/:escrowId/verification', escrowController.getVerification.bind(escrowController));
 router.post('/sync', escrowController.sync.bind(escrowController));
 router.post('/release', escrowController.release.bind(escrowController));
+router.post('/:escrowId/proof-tokens', issueEscrowProofToken);
+router.delete('/:escrowId/proof-tokens/:tokenId', revokeEscrowProofToken);
 
 export default router;
