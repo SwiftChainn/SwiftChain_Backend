@@ -34,6 +34,7 @@ import chatRoutes from './chatRoutes';
 import escrowAdminRoutes from './escrowAdminRoutes';
 import onboardingRoutes from './onboardingRoutes';
 import publicRoutes from './publicRoutes';
+import handoffRoutes from './handoffRoutes';
 
 const router = Router();
 
@@ -76,5 +77,6 @@ router.use('/v1/indexer', indexerRoutes);
 router.use('/v1/indexer', indexerStatusRoutes);
 
 router.use('/v1/pooling', poolingRoutes);
+router.use('/v1/handoff', handoffRoutes);
 
 export default router;
