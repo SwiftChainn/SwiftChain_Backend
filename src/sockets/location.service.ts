@@ -5,6 +5,7 @@ import logger from '../config/logger';
 import { LocationUpdate } from '../models/LocationUpdate';
 import { redisClient } from '../config/redis';
 import { toUTC, nowUTC } from '../utils/dateUtils';
+import { deliveryTopicRoom } from './topics';
 import {
   DriverLocationUpdatePayload,
   LocationBroadcastPayload,
@@ -69,8 +70,8 @@ type TypedServer = SocketIOServer<
  *   - Validate timestamp to prevent stale or future-dated updates.
  *   - Persist the live update to MongoDB (reusing the `LocationUpdate` model,
  *     isOfflineSync = false).
- *   - Build the broadcast payload and emit `location:update` to the delivery
- *     room so all subscribed clients receive it.
+ *   - Build the broadcast payload and emit `location:update` to the delivery's
+ *     location topic so authorized subscribers receive it.
  *   - Return a typed `LocationUpdateAck` to the controller.
  *
  * Race Condition Prevention:
@@ -317,7 +318,10 @@ export class LocationService {
       receivedAt,
     };
 
-    io.to(room).emit('location:update', broadcastPayload);
+    io.to(deliveryTopicRoom(payload.deliveryId, 'location:update')).emit(
+      'location:update',
+      broadcastPayload,
+    );
 
     logger.info(
       `[Location] Broadcast location:update — deliveryId=${payload.deliveryId} ` +

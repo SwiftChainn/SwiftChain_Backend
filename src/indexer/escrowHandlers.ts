@@ -1,7 +1,7 @@
 import { measureContractCall } from '../services/operationalMetrics';
 import { rpc as StellarRpc, scValToNative, xdr } from '@stellar/stellar-sdk';
 import { escrowIndexerConfig } from '../config/escrow';
-import { escrowService, EscrowFundedInput } from '../services/escrow.service';
+import type { EscrowFundedInput } from '../services/escrow.service';
 import { escrowIndexerService } from '../services/escrowIndexerService';
 import { EscrowResolvedEvent } from './types/escrowEvents';
 import logger from '../config/logger';
@@ -114,6 +114,7 @@ export function parseEscrowFundedEvent(
 export async function handleEscrowFundedEvent(
   event: StellarRpc.Api.EventResponse,
   contractId: string,
+  latestLedger: number = event.ledger,
 ): Promise<EscrowEventProcessResult> {
   const parsed = parseEscrowFundedEvent(event);
 
@@ -132,7 +133,7 @@ export async function handleEscrowFundedEvent(
     ledger: event.ledger,
   };
 
-  await escrowService.recordEscrowFunded(input);
+  await escrowIndexerService.handleEscrowFunded(input, latestLedger);
 
   return { status: 'processed', ledger: event.ledger, transactionHash: event.txHash };
 }
@@ -173,7 +174,7 @@ export async function syncEscrowFundedEvents(
   const results: EscrowEventProcessResult[] = [];
 
   for (const event of response.events) {
-    const result = await handleEscrowFundedEvent(event, contractId);
+    const result = await handleEscrowFundedEvent(event, contractId, response.latestLedger);
     results.push(result);
   }
 
@@ -316,6 +317,7 @@ export function parseEscrowResolutionEvent(
  */
 export async function handleEscrowReleasedEvent(
   event: StellarRpc.Api.EventResponse,
+  latestLedger: number = event.ledger,
 ): Promise<EscrowEventProcessResult> {
   const parsed = parseEscrowResolutionEvent(event);
 
@@ -335,7 +337,7 @@ export async function handleEscrowReleasedEvent(
       recipient: parsed.recipient,
     };
 
-    await escrowIndexerService.handleEscrowReleased(resolvedEvent);
+    await escrowIndexerService.handleEscrowReleased(resolvedEvent, latestLedger);
     return { status: 'processed', ledger: event.ledger, transactionHash: parsed.transactionHash };
   } catch (err) {
     logger.error(
@@ -358,6 +360,7 @@ export async function handleEscrowReleasedEvent(
  */
 export async function handleEscrowRefundedEvent(
   event: StellarRpc.Api.EventResponse,
+  latestLedger: number = event.ledger,
 ): Promise<EscrowEventProcessResult> {
   const parsed = parseEscrowResolutionEvent(event);
 
@@ -377,7 +380,7 @@ export async function handleEscrowRefundedEvent(
       recipient: parsed.recipient,
     };
 
-    await escrowIndexerService.handleEscrowRefunded(resolvedEvent);
+    await escrowIndexerService.handleEscrowRefunded(resolvedEvent, latestLedger);
     return { status: 'processed', ledger: event.ledger, transactionHash: parsed.transactionHash };
   } catch (err) {
     logger.error(
@@ -420,7 +423,7 @@ export async function syncEscrowReleasedEvents(
   const results: EscrowEventProcessResult[] = [];
 
   for (const event of response.events) {
-    const result = await handleEscrowReleasedEvent(event);
+    const result = await handleEscrowReleasedEvent(event, response.latestLedger);
     results.push(result);
   }
 
@@ -472,7 +475,7 @@ export async function syncEscrowRefundedEvents(
   const results: EscrowEventProcessResult[] = [];
 
   for (const event of response.events) {
-    const result = await handleEscrowRefundedEvent(event);
+    const result = await handleEscrowRefundedEvent(event, response.latestLedger);
     results.push(result);
   }
 
