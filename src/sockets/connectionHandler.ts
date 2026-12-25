@@ -8,6 +8,7 @@ import { registerLocationHandler } from './locationHandler';
 import { registerReplayHandler } from './replayHandler';
 import { messageQueueService } from './messageQueue';
 import socketMetricsService from '../services/socketMetricsService';
+import { eventFeedService } from '../services/eventFeedService';
 import {
   PongPayload,
   ServerToClientEvents,
@@ -530,8 +531,32 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
       logger.info(`[Socket] id=${socket.id} left room="${room}"`);
     });
 
+    // ── event feed snapshot + live replay ───────────────────────────────────
+    socket.on('subscribe_feed', async (payload: { topics: string[]; pageSize?: number }) => {
+      const topics = Array.isArray(payload?.topics)
+        ? payload.topics.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        : [];
+      if (topics.length === 0) return;
+      try {
+        await eventFeedService.subscribe(socket.id, {
+          topics,
+          pageSize: payload.pageSize,
+          sender: (frame) => {
+            socket.emit('feed_frame', frame);
+          },
+        });
+      } catch (err) {
+        logger.warn(`[Socket] subscribe_feed failed id=${socket.id}: ${(err as Error).message}`);
+      }
+    });
+
+    socket.on('unsubscribe_feed', (payload?: { topics?: string[] }) => {
+      eventFeedService.unsubscribe(socket.id, payload?.topics);
+    });
+
     // ── disconnect handler ───────────────────────────────────────────────────
     socket.on('disconnect', (reason: string) => {
+      eventFeedService.unsubscribe(socket.id);
       // Record disconnection in metrics
       socketMetricsService.recordDisconnection();
 
@@ -685,7 +710,7 @@ export async function shutdownSocketServer(io: TypedServer): Promise<void> {
   // Drop the emit target first so a late in-flight emit logs instead of
   // writing to a closing server.
   liveServer = null;
-  eventFeedService.setEmitter(null);
+  await eventFeedService.drain({ timeoutMs: env.SHUTDOWN_TIMEOUT_MS });
   const activeBefore = socketService.getConnectionCount();
   logger.info(`[Socket] Draining ${activeBefore} active connection(s)...`);
 

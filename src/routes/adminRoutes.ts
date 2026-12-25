@@ -11,10 +11,7 @@ import { rotateAttestationKey } from '../controllers/attestationKeyController';
 import { buildQueryOptions } from '../middlewares/queryMiddleware';
 import { QueryFeatureConfig } from '../types/query';
 import { searchAdminDrivers } from '../controllers/adminDriverSearchController';
-import { listVerificationAudit } from '../controllers/auditController';
-import validate from '../middleware/validate';
-import { verificationAuditQuerySchema } from '../validators/verificationAuditValidator';
-import { getAdminProofMetrics } from '../controllers/metricsController';
+import { adminIndexerController } from '../controllers/adminIndexerController';
 
 const router = Router();
 
@@ -482,42 +479,6 @@ router.get(
   eventLogController.getEventsForEntity.bind(eventLogController),
 );
 
-/**
- * @openapi
- * /v1/admin/contract-invocations:
- *   get:
- *     tags: [Admin]
- *     summary: List contract invocation history
- *     description: Query and filter backend contract method invocations with pagination.
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: query
- *         name: method
- *         schema: { type: string }
- *       - in: query
- *         name: contract
- *         schema: { type: string }
- *       - in: query
- *         name: status
- *         schema: { type: string, enum: [succeeded, failed] }
- *       - in: query
- *         name: from
- *         schema: { type: string, format: date-time }
- *       - in: query
- *         name: to
- *         schema: { type: string, format: date-time }
- *       - in: query
- *         name: page
- *         schema: { type: integer, minimum: 1 }
- *       - in: query
- *         name: limit
- *         schema: { type: integer, minimum: 1, maximum: 100 }
- *     responses:
- *       200: { description: Paginated contract invocation history }
- *       401: { description: Missing or invalid token }
- *       403: { description: Requester is not an admin }
- */
-router.get('/contract-invocations', listContractInvocations);
+router.post('/indexer/dry-run', adminIndexerController.dryRun.bind(adminIndexerController));
 
 export default router;

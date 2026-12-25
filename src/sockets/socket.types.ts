@@ -1,5 +1,5 @@
 import { Socket } from 'socket.io';
-import type { SocketEventTopic } from './topics';
+import type { EventFeedFrame } from '../services/eventFeedService';
 
 /**
  * Payload broadcast to a delivery room when the escrow indexer confirms a
@@ -376,24 +376,7 @@ export interface ServerToClientEvents {
   /** Admin live channel: ingestion errors. */
   indexer_error: (payload: IndexerErrorFrame) => void;
   handoff_event: (payload: HandoffEventPayload) => void;
-  /** Live decoded Soroban contract event with proof and confirmation metadata. */
-  contract_event: (payload: ContractEventFrame) => void;
-  /** Confirmation-count / verdict update for a previously emitted contract event. */
-  contract_event_updated: (payload: ContractEventUpdatedFrame) => void;
-  /** Acknowledgement for topic `subscribe` requests. */
-  subscribe_ack: (payload: TopicSubscriptionAck) => void;
-  /** Acknowledgement for topic `unsubscribe` requests. */
-  unsubscribe_ack: (payload: TopicSubscriptionAck) => void;
-  /** Current opaque event-feed cursor issued to this connection. */
-  feed_cursor: (payload: IssuedFeedCursor) => void;
-  /** Emitted after cursor-based replay finishes on reconnection/resume. */
-  feed_replay_complete: (payload: {
-    replayedCount: number;
-    nextCursor: string | null;
-    hasMore: boolean;
-  }) => void;
-  /** Error emitted when cursor validation or feed resume fails. */
-  feed_error: (payload: { code: string; message: string }) => void;
+  feed_frame: (payload: EventFeedFrame) => void;
   /** A chat message broadcast to a delivery room. */
   message: (payload: ChatMessageBroadcast) => void;
   /** A participant started/stopped typing in a delivery room. */
@@ -479,8 +462,10 @@ export interface ClientToServerEvents {
   typing: (payload: TypingPayload) => void;
   /** Read receipt for messages in a joined delivery room. */
   read_receipt: (payload: ReadReceiptPayload) => void;
-  /** Resume a delivery's event stream from a cursor after reconnecting. */
-  replay_request: (payload: ReplayRequestPayload) => void;
+  /** Subscribe to snapshot + live event feed topics. */
+  subscribe_feed: (payload: { topics: string[]; pageSize?: number }) => void;
+  /** Unsubscribe from event feed topics. */
+  unsubscribe_feed: (payload?: { topics?: string[] }) => void;
 }
 
 /**
