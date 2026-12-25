@@ -42,6 +42,7 @@ export interface SocketMetrics {
   totalDisconnections: number;
   messagesProcessed: number;
   messageLatencyMs: LatencySnapshot;
+  backpressure: BackpressureMetricsSnapshot;
   memoryUsageBytes: MemorySnapshot;
   rateLimits: RateLimitMetrics;
   timestamp: string;
@@ -94,6 +95,9 @@ class SocketMetricsService {
   private totalConnections: number = 0;
   private totalDisconnections: number = 0;
   private messagesProcessed: number = 0;
+  private backpressureDropsTotal: number = 0;
+  private backpressureDisconnectsTotal: number = 0;
+  private backpressureDropsBySocket: Map<string, number> = new Map();
   private latencyWindow: LatencyWindow = new LatencyWindow();
   private rateLimitViolations = emptyViolations();
   private rateLimitExemptions: number = 0;
@@ -150,6 +154,11 @@ class SocketMetricsService {
       totalDisconnections: this.totalDisconnections,
       messagesProcessed: this.messagesProcessed,
       messageLatencyMs: this.latencyWindow.percentiles(),
+      backpressure: {
+        totalDrops: this.backpressureDropsTotal,
+        totalDisconnects: this.backpressureDisconnectsTotal,
+        dropsByConnection: Object.fromEntries(this.backpressureDropsBySocket.entries()),
+      },
       memoryUsageBytes: {
         heapUsedMB: Math.round((memory.heapUsed / 1024 / 1024) * 100) / 100,
         heapTotalMB: Math.round((memory.heapTotal / 1024 / 1024) * 100) / 100,
@@ -172,6 +181,9 @@ class SocketMetricsService {
     this.totalConnections = 0;
     this.totalDisconnections = 0;
     this.messagesProcessed = 0;
+    this.backpressureDropsTotal = 0;
+    this.backpressureDisconnectsTotal = 0;
+    this.backpressureDropsBySocket.clear();
     this.latencyWindow.clear();
     this.rateLimitViolations = emptyViolations();
     this.rateLimitExemptions = 0;

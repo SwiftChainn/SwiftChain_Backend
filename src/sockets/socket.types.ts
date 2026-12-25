@@ -1,10 +1,13 @@
 import { Socket } from 'socket.io';
+import type { SocketEventTopic } from './topics';
 
 /**
  * Payload broadcast to a delivery room when the escrow indexer confirms a
  * status change on-chain (see `emitDeliveryStatusUpdated`).
  */
 export interface DeliveryStatusUpdatedPayload {
+  /** Stable ID shared by socket and webhook deliveries of the same event. */
+  eventId?: string;
   /** Stellar contract id whose event carried the status change (absent for off-chain milestones). */
   contractId?: string;
   /** Delivery the status change applies to. */
@@ -373,6 +376,24 @@ export interface ServerToClientEvents {
   /** Admin live channel: ingestion errors. */
   indexer_error: (payload: IndexerErrorFrame) => void;
   handoff_event: (payload: HandoffEventPayload) => void;
+  /** Live decoded Soroban contract event with proof and confirmation metadata. */
+  contract_event: (payload: ContractEventFrame) => void;
+  /** Confirmation-count / verdict update for a previously emitted contract event. */
+  contract_event_updated: (payload: ContractEventUpdatedFrame) => void;
+  /** Acknowledgement for topic `subscribe` requests. */
+  subscribe_ack: (payload: TopicSubscriptionAck) => void;
+  /** Acknowledgement for topic `unsubscribe` requests. */
+  unsubscribe_ack: (payload: TopicSubscriptionAck) => void;
+  /** Current opaque event-feed cursor issued to this connection. */
+  feed_cursor: (payload: IssuedFeedCursor) => void;
+  /** Emitted after cursor-based replay finishes on reconnection/resume. */
+  feed_replay_complete: (payload: {
+    replayedCount: number;
+    nextCursor: string | null;
+    hasMore: boolean;
+  }) => void;
+  /** Error emitted when cursor validation or feed resume fails. */
+  feed_error: (payload: { code: string; message: string }) => void;
   /** A chat message broadcast to a delivery room. */
   message: (payload: ChatMessageBroadcast) => void;
   /** A participant started/stopped typing in a delivery room. */
@@ -381,6 +402,8 @@ export interface ServerToClientEvents {
   read_receipt: (payload: ReadReceiptBroadcast) => void;
   /** Room join/chat errors (e.g. not a participant of the delivery). */
   chat_error: (payload: ChatErrorPayload) => void;
+  /** Typed error for a scoped subscription request that is not authorized. */
+  subscription_error: (payload: SubscriptionErrorPayload) => void;
 }
 
 /** Client → server chat message, sent to a joined `delivery:<id>` room. */
@@ -422,12 +445,23 @@ export interface ChatErrorPayload {
   deliveryId?: string;
 }
 
+export interface SubscriptionErrorPayload {
+  code: 'SUBSCRIPTION_SCOPE_DENIED' | 'SUBSCRIPTION_ROOM_REQUIRED' | 'SUBSCRIPTION_TOPIC_INVALID';
+  message: string;
+}
+
+export interface JoinTopicPayload {
+  room: string;
+  topic: SocketEventTopic;
+}
+
 /**
  * Events that clients emit to the server.
  */
 export interface ClientToServerEvents {
   pong: (payload: PongPayload) => void;
   join_room: (room: string) => void;
+  join_topic: (payload: JoinTopicPayload) => void;
   leave_room: (room: string) => void;
   /** Fired by a client to acknowledge a queued server-side message. */
   message_ack: (messageId: string) => void;

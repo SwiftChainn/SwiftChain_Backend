@@ -16,6 +16,7 @@ import {
   SocketData,
   TypedSocket,
   DeliveryStatusUpdatedPayload,
+  EscrowLifecycleSocketPayload,
   HandoffEventPayload,
   ChatMessagePayload,
   TypingPayload,
@@ -33,13 +34,9 @@ import { createInboundRateLimiter, joinedTopicCount, streamRateLimiter } from '.
 import { ADMIN_INDEXER_ROOM, AdminJoinDenialReason, adminChannel } from './adminChannel';
 import jwt from 'jsonwebtoken';
 
-const DELIVERY_ROOM_PREFIX = 'delivery:';
+const NOTIFICATION_ROOM_PREFIX = 'notifications:';
 
-const deliveryRoom = (deliveryId: string): string => `${DELIVERY_ROOM_PREFIX}${deliveryId}`;
-
-/** The delivery id of a `delivery:<id>` room, or null for any other room. */
-const parseDeliveryRoom = (room: string): string | null =>
-  room.startsWith(DELIVERY_ROOM_PREFIX) ? room.slice(DELIVERY_ROOM_PREFIX.length) : null;
+export const notificationRoom = (userId: string): string => `${NOTIFICATION_ROOM_PREFIX}${userId}`;
 
 /** Client-facing explanation for a refused `join_room`. */
 const JOIN_DENIAL_MESSAGES: Record<AccessDenialReason | AdminJoinDenialReason, string> = {
@@ -113,6 +110,35 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
     transports: env.NODE_ENV === 'production' ? ['websocket'] : ['websocket', 'polling'],
   });
 
+  io.use((socket, next) => {
+    const token = extractHandshakeToken(socket);
+    if (!token?.startsWith('sst1.')) {
+      next();
+      return;
+    }
+
+    void socketSubscriptionTokenService
+      .verifyConnectionToken(token)
+      .then((claims) => {
+        socket.data.userId = claims.userId;
+        socket.data.token = token;
+        socket.data.tokenExp = claims.exp * 1000;
+        socket.data.subscriptionScope = {
+          tokenId: claims.jti,
+          topics: claims.topics,
+          rooms: claims.rooms,
+        };
+        next();
+      })
+      .catch((error: unknown) => {
+        const code =
+          error instanceof SocketSubscriptionTokenError
+            ? error.code
+            : 'SUBSCRIPTION_TOKEN_INVALID';
+        next(new Error(code));
+      });
+  });
+
   // ─── Per-connection setup ──────────────────────────────────────────────────
   io.on('connection', (socket: TypedSocket) => {
     // Record connection in metrics
@@ -120,11 +146,12 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
 
     // Extract authentication info from handshake
     const { userId, tokenExp } = extractAuthInfo(socket);
+    socket.data.token = extractHandshakeToken(socket);
 
     // Store auth data on socket data
     socket.data.connectedAt = Date.now();
     if (userId) socket.data.userId = userId;
-    if (tokenExp) (socket.data as any).tokenExp = tokenExp;
+    if (tokenExp) socket.data.tokenExp = tokenExp;
 
     // Register the connection in the service layer with token expiration
     socketService.registerConnection(socket, userId, tokenExp);
@@ -178,6 +205,13 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
 
     // ── token refresh handler ─────────────────────────────────────────────────────
     socket.on('refresh_token', (payload: { token: string }) => {
+      if (socket.data.subscriptionScope) {
+        socket.emit('subscription_error', {
+          code: 'SUBSCRIPTION_SCOPE_DENIED',
+          message: 'Rotate this subscription token and reconnect.',
+        });
+        return;
+      }
       const token = payload?.token;
       if (!token) {
         logger.warn(`[Socket] refresh_token missing token – socketId=${socket.id}`);
@@ -188,9 +222,11 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
       try {
         const rawToken = token.startsWith('Bearer ') ? token.slice(7) : token;
         const decoded = jwt.verify(rawToken, env.JWT_SECRET) as { userId?: string; exp?: number };
+        socket.data.token = rawToken;
+        if (typeof decoded.userId === 'string') socket.data.userId = decoded.userId;
         const newExp = typeof decoded.exp === 'number' ? decoded.exp * 1000 : undefined;
         if (newExp) {
-          (socket.data as any).tokenExp = newExp;
+          socket.data.tokenExp = newExp;
           socketService.updateTokenExpiration(socket.id, newExp);
           logger.info(`[Socket] Token refreshed for socketId=${socket.id}`);
         }
@@ -206,11 +242,61 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
     // ── pong handler ────────────────────────────────────────────────────────
     socket.on('pong', (payload: PongPayload) => {
       socketService.handlePong(socket, payload);
+      if (typeof payload?.latency === 'number') {
+        backpressureManager.recordLatency(socket.id, payload.latency, (buffered) => {
+          socket.emit(buffered.eventName as ContractSocketEventName, buffered.payload as never);
+        });
+      }
     });
+
+    // ── topic-based subscribe/unsubscribe (#402) ─────────────────────────────
+    socket.on(
+      'subscribe',
+      (payload: TopicSubscribePayload, ack?: (res: TopicSubscriptionAck) => void) => {
+        const result = topicSubscriptionManager.subscribe(socket.id, payload);
+        socket.emit('subscribe_ack', result);
+        if (typeof ack === 'function') {
+          ack(result);
+        }
+      },
+    );
+
+    socket.on(
+      'unsubscribe',
+      (payload: TopicSubscribePayload, ack?: (res: TopicSubscriptionAck) => void) => {
+        const result = topicSubscriptionManager.unsubscribe(socket.id, payload);
+        socket.emit('unsubscribe_ack', result);
+        if (typeof ack === 'function') {
+          ack(result);
+        }
+      },
+    );
+
+    // ── cursor-based event feed resume (#404) ────────────────────────────────
+    socket.on(
+      'feed:resume',
+      async (
+        payload: { cursor: string; limit?: number },
+        ack?: (res: ReplayFromCursorResult) => void,
+      ) => {
+        const result = await replayCursorForSocket(socket, payload?.cursor, payload?.limit);
+        if (typeof ack === 'function') {
+          ack(result);
+        }
+      },
+    );
 
     // ── room join tracking ───────────────────────────────────────────────────
     socket.on('join_room', async (room: string) => {
       if (typeof room !== 'string' || room.trim() === '') return;
+      const scope = socket.data.subscriptionScope;
+      if (scope && (parseDeliveryRoom(room) === null || !scope.rooms.includes(room))) {
+        socket.emit('subscription_error', {
+          code: 'SUBSCRIPTION_SCOPE_DENIED',
+          message: 'The token is not authorized for this room.',
+        });
+        return;
+      }
 
       // Only known streams can be joined (delivery/fleet tenant rooms and the
       // admin channel); unknown names are refused (no leak).
@@ -255,6 +341,11 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
       }
 
       socket.join(room);
+      if (!scope && deliveryId !== null) {
+        for (const topic of SOCKET_EVENT_TOPICS) {
+          socket.join(deliveryTopicRoom(deliveryId, topic));
+        }
+      }
       socketService.trackRoomJoin(socket.id, room);
       logger.info(`[Socket] id=${socket.id} joined room="${room}"`);
 
@@ -262,8 +353,43 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
       if (room === ADMIN_INDEXER_ROOM) adminChannel.sendSnapshot(socket);
     });
 
+    socket.on('join_topic', (payload) => {
+      const room = payload?.room;
+      const topic = payload?.topic;
+      const deliveryId = typeof room === 'string' ? parseDeliveryRoom(room) : null;
+      if (
+        deliveryId === null ||
+        !SOCKET_EVENT_TOPICS.includes(topic) ||
+        !socket.rooms.has(room)
+      ) {
+        socket.emit('subscription_error', {
+          code: 'SUBSCRIPTION_ROOM_REQUIRED',
+          message: 'Join an authorized delivery room before subscribing to a topic.',
+        });
+        return;
+      }
+
+      const scope = socket.data.subscriptionScope;
+      if (scope && !isSubscriptionTopicAllowed(scope, room, topic)) {
+        socket.emit('subscription_error', {
+          code: 'SUBSCRIPTION_SCOPE_DENIED',
+          message: 'The token is not authorized for this topic or room.',
+        });
+        return;
+      }
+
+      socket.join(deliveryTopicRoom(deliveryId, topic));
+    });
+
     // ── delivery-scoped chat ─────────────────────────────────────────────────
     socket.on('message', async (payload: ChatMessagePayload) => {
+      if (socket.data.subscriptionScope) {
+        socket.emit('subscription_error', {
+          code: 'SUBSCRIPTION_SCOPE_DENIED',
+          message: 'Subscription tokens cannot send messages.',
+        });
+        return;
+      }
       const deliveryId = payload?.deliveryId;
       const userId = socket.data.userId;
       if (
@@ -305,6 +431,13 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
     });
 
     socket.on('typing', (payload: TypingPayload) => {
+      if (socket.data.subscriptionScope) {
+        socket.emit('subscription_error', {
+          code: 'SUBSCRIPTION_SCOPE_DENIED',
+          message: 'Subscription tokens cannot send typing events.',
+        });
+        return;
+      }
       const deliveryId = payload?.deliveryId;
       const userId = socket.data.userId;
       if (
@@ -324,6 +457,13 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
     });
 
     socket.on('read_receipt', async (payload: ReadReceiptPayload) => {
+      if (socket.data.subscriptionScope) {
+        socket.emit('subscription_error', {
+          code: 'SUBSCRIPTION_SCOPE_DENIED',
+          message: 'Subscription tokens cannot send read receipts.',
+        });
+        return;
+      }
       const deliveryId = payload?.deliveryId;
       const userId = socket.data.userId;
       if (
@@ -355,6 +495,13 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
     });
 
     socket.on('message_ack', (messageId: string) => {
+      if (socket.data.subscriptionScope) {
+        socket.emit('subscription_error', {
+          code: 'SUBSCRIPTION_SCOPE_DENIED',
+          message: 'Subscription tokens cannot acknowledge queued messages.',
+        });
+        return;
+      }
       const userId = socket.data.userId;
       if (!userId) {
         logger.warn(`[Socket] Acknowledgement received without userId for socket=${socket.id}`);
@@ -371,7 +518,14 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
 
     // ── room leave tracking ──────────────────────────────────────────────────
     socket.on('leave_room', (room: string) => {
+      if (room.startsWith(NOTIFICATION_ROOM_PREFIX)) return;
       socket.leave(room);
+      const deliveryId = parseDeliveryRoom(room);
+      if (deliveryId !== null) {
+        for (const topic of SOCKET_EVENT_TOPICS) {
+          socket.leave(deliveryTopicRoom(deliveryId, topic));
+        }
+      }
       socketService.trackRoomLeave(socket.id, room);
       logger.info(`[Socket] id=${socket.id} left room="${room}"`);
     });
@@ -401,6 +555,15 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
   // broadcast without holding a reference to the HTTP server.
   liveServer = io;
 
+  eventFeedService.setEmitter({
+    emitContractEvent: (frame) => {
+      emitContractEventToRooms(io, frame);
+    },
+    emitContractEventUpdated: (frame) => {
+      emitContractEventUpdateToRooms(io, frame);
+    },
+  });
+
   logger.info('[Socket] Socket.IO server initialised and health-check loop started');
 
   return io;
@@ -426,9 +589,28 @@ export function emitDeliveryStatusUpdated(
   deliveryId: string,
   payload: DeliveryStatusUpdatedPayload,
 ): void {
+  eventFeedService.emitDeliveryStatusUpdated(deliveryId, payload, (id, frame) => {
+    if (!liveServer) {
+      logger.warn(
+        `[Socket] delivery_status_updated dropped for delivery=${id} — Socket.IO server not initialised`,
+      );
+      return;
+    }
+    liveServer.to(deliveryTopicRoom(id, 'delivery_status_updated')).emit('delivery_status_updated', frame);
+  });
+}
+
+/** Broadcast a confirmed escrow transition only to its delivery and participants. */
+export function emitEscrowLifecycle(
+  deliveryId: string,
+  participantIds: readonly string[],
+  payload: EscrowLifecycleSocketPayload,
+): void {
   if (!liveServer) {
     logger.warn(
-      `[Socket] delivery_status_updated dropped for delivery=${deliveryId} — Socket.IO server not initialised`,
+      `[Socket] ${
+        payload.status === 'locked' ? 'escrow_locked' : 'escrow_released'
+      } dropped for delivery=${deliveryId} — Socket.IO server not initialised`,
     );
     return;
   }
@@ -449,6 +631,45 @@ export function emitHandoffEvent(deliveryId: string, payload: HandoffEventPayloa
 }
 
 /**
+ * Broadcast a validated, typed on-chain `contract_event` frame to the
+ * scoped delivery room and global admin channel.
+ */
+export function emitContractEvent(frame: ContractEventFrame): boolean {
+  if (!liveServer) {
+    logger.warn(
+      `[Socket] contract_event dropped for eventId=${frame.eventId} — Socket.IO server not initialised`,
+    );
+    return false;
+  }
+  return emitContractEventToRooms(liveServer, frame);
+}
+
+/**
+ * Broadcast a batch of `contract_event` frames in ascending ledger order.
+ */
+export function emitOrderedContractEvents(frames: readonly ContractEventFrame[]): number {
+  if (!liveServer) {
+    logger.warn('[Socket] contract_event batch dropped — Socket.IO server not initialised');
+    return 0;
+  }
+  return emitOrderedContractEventsToRooms(liveServer, frames);
+}
+
+/**
+ * Broadcast a confirmation-count update (`contract_event_updated`) for a
+ * previously emitted contract event.
+ */
+export function emitContractEventUpdated(frame: ContractEventUpdatedFrame): boolean {
+  if (!liveServer) {
+    logger.warn(
+      `[Socket] contract_event_updated dropped for eventId=${frame.eventId} — Socket.IO server not initialised`,
+    );
+    return false;
+  }
+  return emitContractEventUpdateToRooms(liveServer, frame);
+}
+
+/**
  * Gracefully shut down the Socket.IO server:
  *   - Stop the health-check loop.
  *   - Forcibly disconnect every connected client (drain).
@@ -464,6 +685,7 @@ export async function shutdownSocketServer(io: TypedServer): Promise<void> {
   // Drop the emit target first so a late in-flight emit logs instead of
   // writing to a closing server.
   liveServer = null;
+  eventFeedService.setEmitter(null);
   const activeBefore = socketService.getConnectionCount();
   logger.info(`[Socket] Draining ${activeBefore} active connection(s)...`);
 
@@ -496,16 +718,16 @@ export async function shutdownSocketServer(io: TypedServer): Promise<void> {
  * @returns        The userId string, or undefined if absent.
  */
 function extractAuthInfo(socket: TypedSocket): { userId?: string; tokenExp?: number } {
-  const auth = socket.handshake.auth as Record<string, unknown>;
-  const token = typeof auth?.token === 'string' ? auth.token : undefined;
-
+  if (socket.data.userId && socket.data.tokenExp) {
+    return { userId: socket.data.userId, tokenExp: socket.data.tokenExp };
+  }
+  const token = extractHandshakeToken(socket);
   if (!token) {
     return {};
   }
 
   try {
-    const rawToken = token.startsWith('Bearer ') ? token.slice(7) : token;
-    const decoded = jwt.verify(rawToken, env.JWT_SECRET) as { userId?: string; exp?: number };
+    const decoded = jwt.verify(token, env.JWT_SECRET) as { userId?: string; exp?: number };
     return {
       userId: typeof decoded.userId === 'string' ? decoded.userId : undefined,
       tokenExp: typeof decoded.exp === 'number' ? decoded.exp * 1000 : undefined,
@@ -514,6 +736,15 @@ function extractAuthInfo(socket: TypedSocket): { userId?: string; tokenExp?: num
     logger.warn(`JWT verification failed for socket ${socket.id}: ${(err as Error).message}`);
     return {};
   }
+}
+
+function extractHandshakeToken(socket: TypedSocket): string | undefined {
+  const auth = socket.handshake.auth as Record<string, unknown>;
+  const authToken = typeof auth?.token === 'string' ? auth.token.trim() : undefined;
+  const queryToken = socket.handshake.query?.token;
+  const token = authToken || (typeof queryToken === 'string' ? queryToken.trim() : undefined);
+  if (!token) return undefined;
+  return token.startsWith('Bearer ') ? token.slice(7) : token;
 }
 
 /**
@@ -539,4 +770,75 @@ function _extractToken(socket: TypedSocket): string | undefined {
   }
 
   return undefined;
+}
+
+function extractFeedCursor(socket: TypedSocket): string | undefined {
+  const auth = socket.handshake.auth as Record<string, unknown>;
+  if (typeof auth?.cursor === 'string' && auth.cursor.trim()) {
+    return auth.cursor.trim();
+  }
+  const queryCursor = socket.handshake.query?.cursor;
+  if (typeof queryCursor === 'string' && queryCursor.trim()) {
+    return queryCursor.trim();
+  }
+  return undefined;
+}
+
+async function replayCursorForSocket(
+  socket: TypedSocket,
+  cursor: string,
+  limit?: number,
+): Promise<ReplayFromCursorResult> {
+  try {
+    const result = await eventFeedService.replayFromCursor(cursor, {
+      limit,
+      connectionId: socket.id,
+    });
+
+    if (!result.success) {
+      socket.emit('feed_error', {
+        code: result.error?.code ?? 'INVALID_CURSOR',
+        message: result.error?.message ?? 'Invalid feed cursor',
+      });
+      return result;
+    }
+
+    let replayedCount = 0;
+    for (const frame of result.frames) {
+      if (!topicSubscriptionManager.matchesTopicFilter(socket.id, frame)) {
+        continue;
+      }
+      socket.emit(ContractSocketEventName.CONTRACT_EVENT, frame);
+      replayedCount += 1;
+    }
+
+    if (result.nextCursor) {
+      socket.emit('feed_cursor', {
+        cursor: result.nextCursor,
+        ledger: result.lastLedger,
+        eventIndex: result.lastEventIndex,
+      });
+    }
+
+    socket.emit('feed_replay_complete', {
+      replayedCount,
+      nextCursor: result.nextCursor,
+      hasMore: result.hasMore,
+    });
+
+    return result;
+  } catch (err) {
+    const message = (err as Error).message || 'Failed to replay events from cursor';
+    logger.error(`[Socket] Cursor replay failed for socketId=${socket.id}: ${message}`);
+    socket.emit('feed_error', { code: 'REPLAY_FAILED', message });
+    return {
+      success: false,
+      frames: [],
+      nextCursor: null,
+      hasMore: false,
+      lastLedger: 0,
+      lastEventIndex: 0,
+      error: { code: 'INVALID_CURSOR', message },
+    };
+  }
 }

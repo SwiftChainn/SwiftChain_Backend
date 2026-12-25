@@ -5,10 +5,16 @@ import { suspendUser, getDisputes } from '../controllers/adminController';
 import { getDashboardMetrics } from '../controllers/dashboardController';
 import { dlqController } from '../controllers/dlqController';
 import eventLogController from '../controllers/eventLogController';
+import { listContractInvocations } from '../controllers/adminContractController';
 import { UserRole } from '../interfaces/IUser';
+import { rotateAttestationKey } from '../controllers/attestationKeyController';
 import { buildQueryOptions } from '../middlewares/queryMiddleware';
 import { QueryFeatureConfig } from '../types/query';
 import { searchAdminDrivers } from '../controllers/adminDriverSearchController';
+import { listVerificationAudit } from '../controllers/auditController';
+import validate from '../middleware/validate';
+import { verificationAuditQuerySchema } from '../validators/verificationAuditValidator';
+import { getAdminProofMetrics } from '../controllers/metricsController';
 
 const router = Router();
 
@@ -41,6 +47,7 @@ const adminDriverQueryConfig: QueryFeatureConfig = {
 // All admin routes require a valid JWT AND the admin role
 router.use(authenticate);
 router.use(requireRole(UserRole.ADMIN));
+router.post('/attestation-keys/rotate', rotateAttestationKey);
 
 /**
  * @openapi
@@ -105,6 +112,33 @@ router.use(requireRole(UserRole.ADMIN));
  *         description: Admin role required.
  */
 router.get('/drivers', buildQueryOptions(adminDriverQueryConfig), searchAdminDrivers);
+
+/**
+ * @openapi
+ * /v1/admin/proof-metrics:
+ *   get:
+ *     tags: [Admin]
+ *     summary: Retrieve handoff proof-verification health metrics
+ *     description: >
+ *       Admin-only. Summarizes handoff verification success rates, failure reasons,
+ *       and expiry patterns over a configurable time interval.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: interval
+ *         schema: { type: string, enum: [1h, 24h, 7d, 30d], default: 24h }
+ *     responses:
+ *       200:
+ *         description: Proof verification metrics summary
+ *       400:
+ *         description: Invalid interval parameter
+ *       401:
+ *         description: Authentication required
+ *       403:
+ *         description: Admin role required
+ */
+router.get('/proof-metrics', getAdminProofMetrics);
 
 /**
  * @openapi
@@ -358,6 +392,8 @@ router.get('/dlq', dlqController.getDlqEntries);
  *         description: Successfully retried the DLQ entry
  */
 router.post('/dlq/:id/retry', dlqController.retryDlqEntry);
+router.post('/dlq/requeue/bulk', dlqController.retryMany);
+router.delete('/dlq', dlqController.deleteMany);
 
 /**
  * @openapi
@@ -445,5 +481,43 @@ router.get(
   '/explorer/entities/:entityType/:entityId',
   eventLogController.getEventsForEntity.bind(eventLogController),
 );
+
+/**
+ * @openapi
+ * /v1/admin/contract-invocations:
+ *   get:
+ *     tags: [Admin]
+ *     summary: List contract invocation history
+ *     description: Query and filter backend contract method invocations with pagination.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: method
+ *         schema: { type: string }
+ *       - in: query
+ *         name: contract
+ *         schema: { type: string }
+ *       - in: query
+ *         name: status
+ *         schema: { type: string, enum: [succeeded, failed] }
+ *       - in: query
+ *         name: from
+ *         schema: { type: string, format: date-time }
+ *       - in: query
+ *         name: to
+ *         schema: { type: string, format: date-time }
+ *       - in: query
+ *         name: page
+ *         schema: { type: integer, minimum: 1 }
+ *       - in: query
+ *         name: limit
+ *         schema: { type: integer, minimum: 1, maximum: 100 }
+ *     responses:
+ *       200: { description: Paginated contract invocation history }
+ *       401: { description: Missing or invalid token }
+ *       403: { description: Requester is not an admin }
+ */
+router.get('/contract-invocations', listContractInvocations);
 
 export default router;

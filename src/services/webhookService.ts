@@ -43,6 +43,10 @@ import AppError from '../utils/AppError';
 import env from '../config/env';
 import { isEnabled } from '../config/flags';
 import logger from '../config/logger';
+import type {
+  EscrowVerificationProof,
+  EscrowVerificationResponse,
+} from '../interfaces/escrowVerification';
 
 // ─── DTOs ──────────────────────────────────────────────────────────────────────
 
@@ -83,6 +87,17 @@ interface PendingBatchQueue {
   timer: NodeJS.Timeout | null;
 }
 
+interface CreateWebhookAttemptInput {
+  webhook: Types.ObjectId;
+  merchantId: Types.ObjectId;
+  event: WebhookEvent;
+  eventId?: string;
+  delivery: Types.ObjectId;
+  payload: Record<string, unknown>;
+  status?: WebhookDeliveryStatus;
+  maxAttempts: number;
+}
+
 // ─── Status → event mapping ─────────────────────────────────────────────────
 
 /** Mirrors `notificationService`'s STATUS_EVENTS: internal statuses raise no event. */
@@ -94,6 +109,10 @@ const STATUS_EVENTS: Partial<Record<DeliveryStatus, WebhookEvent>> = {
   [DeliveryStatus.COMPLETED]: WebhookEvent.DELIVERY_COMPLETED,
   [DeliveryStatus.CANCELLED]: WebhookEvent.DELIVERY_CANCELLED,
 };
+
+function isDuplicateKeyError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 11000;
+}
 
 // ─── Service ───────────────────────────────────────────────────────────────────
 
@@ -255,12 +274,76 @@ export class WebhookService {
 
   // ── Dispatch ────────────────────────────────────────────────────────────
 
+  /** Dispatch a confirmed escrow event through the existing signed/retryable path. */
+  async dispatchEscrowEvent(
+    delivery: IDelivery,
+    escrowId: string,
+    status: 'locked' | 'released',
+    proof: EscrowVerificationProof,
+    stale: boolean,
+    verification?: EscrowVerificationResponse,
+  ): Promise<void> {
+    const event = status === 'locked' ? WebhookEvent.ESCROW_VERIFIED : WebhookEvent.ESCROW_RELEASED;
+    const merchantId = delivery.sender ?? delivery.userId;
+    if (!merchantId || !Types.ObjectId.isValid(String(merchantId))) {
+      logger.debug(
+        `[WebhookService] Delivery ${String(
+          delivery._id,
+        )} has no identifiable merchant; skipping escrow event`,
+      );
+      return;
+    }
+
+    try {
+      const subscriptions = await WebhookSubscription.find({
+        merchantId,
+        isActive: true,
+        events: event,
+      }).select('+secret');
+
+      if (subscriptions.length === 0) return;
+
+      const payload: Record<string, unknown> = {
+        event,
+        schemaVersion: DEFAULT_WEBHOOK_SCHEMA_VERSION,
+        timestamp: new Date().toISOString(),
+        data: {
+          deliveryId: String(delivery._id),
+          escrowId,
+          status,
+          proof,
+          stale,
+          ...(verification ? { verification } : {}),
+        },
+      };
+
+      await Promise.all(
+        subscriptions.map((webhook) => {
+          const transactionIdentity = proof.transactionHash ?? String(proof.ledger ?? 'unknown');
+          const idempotencyKey = `${String(
+            webhook._id,
+          )}:${event}:${escrowId}:${transactionIdentity}`;
+          return this.createAndSendAttempt(webhook, event, delivery, payload, idempotencyKey);
+        }),
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      logger.error(
+        `[WebhookService] Escrow dispatch failed for delivery=${String(delivery._id)}: ${message}`,
+      );
+    }
+  }
+
   /**
    * Notify every active webhook a merchant has registered for this delivery's
    * new status. Never throws — a merchant's unreachable server must not roll
    * back a delivery transition that already committed.
    */
-  async dispatchDeliveryEvent(delivery: IDelivery, status: DeliveryStatus): Promise<void> {
+  async dispatchDeliveryEvent(
+    delivery: IDelivery,
+    status: DeliveryStatus,
+    eventId?: string,
+  ): Promise<void> {
     const event = STATUS_EVENTS[status];
     if (!event) {
       logger.debug(`[WebhookService] Status '${status}' raises no webhook event; skipping`);
@@ -284,14 +367,14 @@ export class WebhookService {
 
       if (subscriptions.length === 0) return;
 
-      const payload = this.buildPayload(delivery, event, status);
+      const payload = this.buildPayload(delivery, event, status, eventId);
 
       await Promise.all(
         subscriptions.map((webhook) => {
           if (webhook.allowBatch) {
-            return this.queueBatchedAttempt(webhook, event, delivery, payload);
+            return this.queueBatchedAttempt(webhook, event, delivery, payload, eventId);
           }
-          return this.createAndSendAttempt(webhook, event, delivery, payload);
+          return this.createAndSendAttempt(webhook, event, delivery, payload, eventId);
         }),
       );
     } catch (error) {
@@ -341,22 +424,56 @@ export class WebhookService {
     }
   }
 
+  /** Dispatch an escrow verification outcome using the normal signed/retryable webhook path. */
+  async dispatchEscrowVerificationEvent(
+    delivery: IDelivery,
+    event: WebhookEvent.ESCROW_VERIFIED | WebhookEvent.ESCROW_DRIFT_DETECTED | WebhookEvent.ESCROW_PROOF_EXPIRED,
+    details: { escrowId: string; network: string; outcome: string; proofReference?: string; driftDelta?: number; expiresAt?: string },
+  ): Promise<void> {
+    const merchantId = delivery.sender ?? delivery.userId;
+    if (!merchantId || !Types.ObjectId.isValid(String(merchantId))) return;
+    try {
+      const subscriptions = await WebhookSubscription.find({ merchantId, isActive: true, events: event }).select('+secret');
+      const payload = {
+        schemaVersion: DEFAULT_WEBHOOK_SCHEMA_VERSION,
+        event,
+        escrowId: details.escrowId,
+        network: details.network,
+        outcome: details.outcome,
+        proofReference: details.proofReference ?? null,
+        driftDelta: details.driftDelta ?? null,
+        expiresAt: details.expiresAt ?? null,
+        occurredAt: new Date().toISOString(),
+      };
+      await Promise.all(subscriptions.map((webhook) =>
+        webhook.allowBatch
+          ? this.queueBatchedAttempt(webhook, event, delivery, payload)
+          : this.createAndSendAttempt(webhook, event, delivery, payload),
+      ));
+    } catch (error) {
+      logger.error(`[WebhookService] Escrow verification event dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   /** Create the attempt record, then perform the first send. */
   private async createAndSendAttempt(
     webhook: IWebhookSubscription,
     event: WebhookEvent,
     delivery: IDelivery,
     payload: Record<string, unknown>,
+    eventId?: string,
   ): Promise<void> {
-    const attempt = await WebhookDeliveryAttempt.create({
+    const { attempt, created } = await this.createAttempt({
       webhook: webhook._id,
       merchantId: webhook.merchantId,
       event,
+      eventId,
       delivery: delivery._id,
       payload,
       maxAttempts: env.WEBHOOK_MAX_RETRIES,
     });
 
+    if (!created) return;
     await this.sendAttempt(attempt, webhook);
   }
 
@@ -370,16 +487,19 @@ export class WebhookService {
     event: WebhookEvent,
     delivery: IDelivery,
     payload: Record<string, unknown>,
+    eventId?: string,
   ): Promise<IWebhookDeliveryAttempt> {
-    const attempt = await WebhookDeliveryAttempt.create({
+    const { attempt, created } = await this.createAttempt({
       webhook: webhook._id,
       merchantId: webhook.merchantId,
       event,
+      eventId,
       delivery: delivery._id,
       payload,
       status: WebhookDeliveryStatus.PENDING,
       maxAttempts: env.WEBHOOK_MAX_RETRIES,
     });
+    if (!created) return attempt;
 
     const webhookId = String(webhook._id);
     let queue = this.pendingBatches.get(webhookId);
@@ -532,6 +652,7 @@ export class WebhookService {
           'X-SwiftChain-Event': attempt.event,
           'X-SwiftChain-Delivery-Id': String(attempt.delivery),
           'X-SwiftChain-Attempt-Id': String(attempt._id),
+          ...(attempt.eventId ? { 'X-SwiftChain-Event-Id': attempt.eventId } : {}),
           'X-SwiftChain-Signature': signature,
           'X-SwiftChain-Timestamp': new Date().toISOString(),
         },
@@ -646,10 +767,12 @@ export class WebhookService {
     delivery: IDelivery,
     event: WebhookEvent,
     status: DeliveryStatus,
+    eventId?: string,
     schemaVersion: string = DEFAULT_WEBHOOK_SCHEMA_VERSION,
   ): Record<string, unknown> {
     return {
       event,
+      ...(eventId ? { eventId } : {}),
       schemaVersion,
       timestamp: new Date().toISOString(),
       data: {
@@ -661,42 +784,37 @@ export class WebhookService {
     };
   }
 
-  private buildHandoffPayload(
-    delivery: IDelivery,
-    event: WebhookEvent.HANDOFF_VERIFIED | WebhookEvent.HANDOFF_FAILED,
-    details: { reason?: string; proofReference?: string; verificationReference?: string },
-  ): Record<string, unknown> {
-    const proofReference =
-      details.proofReference ??
-      delivery.proofOfDelivery?.contentHash ??
-      delivery.proofOfDelivery?.imageUrl ??
-      delivery.handoffTokenHash ??
-      String(delivery._id);
+  private async createAttempt(
+    input: CreateWebhookAttemptInput,
+  ): Promise<{ attempt: IWebhookDeliveryAttempt; created: boolean }> {
+    if (!input.eventId) {
+      return {
+        attempt: await WebhookDeliveryAttempt.create(input),
+        created: true,
+      };
+    }
 
-    return {
-      event,
-      schemaVersion: DEFAULT_WEBHOOK_SCHEMA_VERSION,
-      timestamp: new Date().toISOString(),
-      data: {
-        deliveryId: String(delivery._id),
-        trackingNumber: delivery.trackingNumber,
-        status: delivery.status,
-        driverId: delivery.driverId,
-        outcome: event === WebhookEvent.HANDOFF_VERIFIED ? 'verified' : 'failed',
-        reason: details.reason,
-        proofReference,
-        verificationReference:
-          details.verificationReference ?? delivery.handoffTokenUsedAt?.toISOString(),
-        handoffTokenHash: delivery.handoffTokenHash,
-        proofOfDelivery: delivery.proofOfDelivery
-          ? {
-              contentHash: delivery.proofOfDelivery.contentHash,
-              imageUrl: delivery.proofOfDelivery.imageUrl,
-              signedPayload: delivery.proofOfDelivery.signedPayload,
-            }
-          : undefined,
-      },
-    };
+    const existing = await WebhookDeliveryAttempt.findOne({
+      webhook: input.webhook,
+      eventId: input.eventId,
+    });
+    if (existing) return { attempt: existing, created: false };
+
+    try {
+      return {
+        attempt: await WebhookDeliveryAttempt.create(input),
+        created: true,
+      };
+    } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 11000) {
+        const duplicate = await WebhookDeliveryAttempt.findOne({
+          webhook: input.webhook,
+          eventId: input.eventId,
+        });
+        if (duplicate) return { attempt: duplicate, created: false };
+      }
+      throw error;
+    }
   }
 
   private buildBatchPayload(

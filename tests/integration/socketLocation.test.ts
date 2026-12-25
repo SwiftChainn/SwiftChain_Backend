@@ -29,7 +29,8 @@ import jwt from 'jsonwebtoken';
 import User from '../../src/models/User';
 import Delivery from '../../src/models/Delivery';
 import { LocationUpdate } from '../../src/models/LocationUpdate';
-import { registerLocationHandler, deliveryRoom } from '../../src/sockets/locationHandler';
+import { registerLocationHandler } from '../../src/sockets/locationHandler';
+import { deliveryTopicRoom } from '../../src/sockets/topics';
 import { redisClient } from '../../src/config/redis';
 import {} from '../../src/sockets/location.service';
 import {
@@ -273,7 +274,7 @@ describe('Socket.io Driver Location Events — E2E Integration Tests', () => {
       await handler(updatePayload);
 
       // Verify broadcast was emitted to delivery room
-      const room = deliveryRoom(deliveryId);
+      const room = deliveryTopicRoom(deliveryId, 'location:update');
       const broadcastFn = (io as any)._broadcastMap.get(room);
 
       expect(broadcastFn).toHaveBeenCalledWith(
@@ -754,7 +755,7 @@ describe('Socket.io Driver Location Events — E2E Integration Tests', () => {
       await handler(payload);
 
       // Verify broadcast to delivery room
-      const room = deliveryRoom(deliveryId);
+      const room = deliveryTopicRoom(deliveryId, 'location:update');
       const broadcastFn = (io as any)._broadcastMap.get(room);
 
       expect(broadcastFn).toHaveBeenCalledWith(
