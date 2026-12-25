@@ -360,7 +360,8 @@ describe('Indexer Event Re-delivery Idempotency (#340)', () => {
       ledger: 501,
       txHash: 'tx-reputation-1',
       topic: 'reputation_increased',
-      value: nativeToScVal({ driver_address: driverId.toString(), points: 25 }),
+      extraTopics: [nativeToScVal(driverId.toString(), { type: 'string' })],
+      value: nativeToScVal({ driver_id: driverId.toString(), points: 25 }),
     });
 
     const handleRep = jest.fn(async () => {

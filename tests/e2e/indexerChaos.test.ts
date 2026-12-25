@@ -129,13 +129,8 @@ const makeEvent = (ledger: number, txHash: string): StellarRpc.Api.EventResponse
     ledgerClosedAt: '2026-11-25T00:00:00Z',
     contractId: CONTRACT_ID,
     txHash,
-    topic: [xdr.ScVal.scvSymbol(TOPIC)],
-    value: nativeToScVal({
-      delivery_id: `delivery-${ledger}`,
-      amount: 100n,
-      asset: 'XLM',
-      funded_by: 'GFUNDER123456',
-    }),
+    topic: [xdr.ScVal.scvSymbol(TOPIC), nativeToScVal(`DLV-${ledger}`, { type: 'string' })],
+    value: nativeToScVal({ amount: 100, asset: 'XLM', funded_by: 'GFUNDER' }),
     inSuccessfulContractCall: true,
     pagingToken: `ev-${ledger}`,
   }) as unknown as StellarRpc.Api.EventResponse;

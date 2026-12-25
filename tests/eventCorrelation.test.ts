@@ -84,12 +84,23 @@ function makeEvent(params: {
   topic: string;
   entityId: string;
 }): StellarRpc.Api.EventResponse {
-  const payloadByTopic: Record<string, Record<string, unknown>> = {
-    delivery_created: { delivery_id: params.entityId, contract_id: CONTRACT_ID },
-    escrow_funded: { amount: 100n, asset: 'XLM', funded_by: 'GFUNDER123' },
-    dispute_opened: { delivery_id: 'DLV-CORR-1', reason: 'Damaged parcel' },
-    reputation_increased: { points: 10 },
-  };
+  let value: xdr.ScVal;
+  if (params.topic === 'delivery_created') {
+    value = nativeToScVal({ delivery_id: params.entityId, contract_id: CONTRACT_ID });
+  } else if (params.topic === 'escrow_funded') {
+    value = nativeToScVal({ amount: 100, asset: 'XLM', funded_by: 'GFUNDER' });
+  } else if (params.topic === 'dispute_opened') {
+    value = nativeToScVal({
+      dispute_id: params.entityId,
+      delivery_id: 'DLV-CORR-1',
+      opened_by: 'GUSER',
+    });
+  } else if (params.topic === 'reputation_increased') {
+    value = nativeToScVal({ points: 5 });
+  } else {
+    value = nativeToScVal({ id: params.entityId });
+  }
+
   return {
     id: params.id,
     type: 'contract',
@@ -98,7 +109,7 @@ function makeEvent(params: {
     contractId: CONTRACT_ID,
     txHash: params.txHash,
     topic: [xdr.ScVal.scvSymbol(params.topic), nativeToScVal(params.entityId, { type: 'string' })],
-    value: nativeToScVal(payloadByTopic[params.topic] ?? { id: params.entityId }),
+    value,
     inSuccessfulContractCall: true,
     pagingToken: params.id,
   } as unknown as StellarRpc.Api.EventResponse;

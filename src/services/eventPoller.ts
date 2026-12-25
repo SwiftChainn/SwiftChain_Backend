@@ -745,6 +745,21 @@ export class EventPoller implements EventReplayer {
           status: 'pending',
 
       if (record.status !== 'pending') {
+        const prepared = uniqueEvents.get(key);
+        if (!prepared) {
+          throw new Error(`Missing prepared event data for transaction ${transactionHash}`);
+        }
+        const { payloadHash } = prepared;
+        const recordedPayloadHash = (record.eventData as { payloadHash?: string } | null)
+          ?.payloadHash;
+        if (recordedPayloadHash && recordedPayloadHash !== payloadHash) {
+          throw new ConflictingEventReplayError(
+            transactionHash,
+            eventType,
+            recordedPayloadHash,
+            payloadHash,
+          );
+        }
         indexerLog('debug', '[EventPoller] Duplicate event skipped', context, {
           topic,
           transactionHash,
