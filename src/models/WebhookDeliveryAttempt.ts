@@ -25,6 +25,8 @@ export interface IWebhookDeliveryAttempt extends Document {
   /** Stable source event id shared with socket consumers. */
   eventId?: string;
   delivery: Types.ObjectId;
+  /** Stable lifecycle-event key; prevents GET/indexer replay from redelivering an event. */
+  idempotencyKey?: string;
   payload: Record<string, unknown>;
   status: WebhookDeliveryStatus;
   attempts: number;
@@ -52,6 +54,7 @@ const WebhookDeliveryAttemptSchema = new Schema<IWebhookDeliveryAttempt>(
     event: { type: String, enum: Object.values(WebhookEvent), required: true },
     eventId: { type: String, trim: true },
     delivery: { type: Schema.Types.ObjectId, ref: 'Delivery', required: true, index: true },
+    idempotencyKey: { type: String, trim: true },
     payload: { type: Schema.Types.Mixed, required: true },
     status: {
       type: String,

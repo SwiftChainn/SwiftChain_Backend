@@ -14,13 +14,27 @@ export interface SorobanRpcFailoverOptions {
   primaryUrl?: string;
   quarantineMs?: number;
   probeTimeoutMs?: number;
+  probeIntervalMs?: number;
+  demoteAfterFailures?: number;
   now?: () => number;
 }
 
+export interface EndpointHealthSnapshot {
+  url: string;
+  primary: boolean;
+  healthy: boolean;
+  quarantineUntil: number;
+  consecutiveFailures: number;
+  averageLatencyMs: number;
+  failureRate: number;
+}
+
 interface EndpointHealth extends SorobanRpcEndpoint {
+  index: number;
   primary: boolean;
   quarantineUntil: number;
   consecutiveFailures: number;
+  lastProbeHealthy: boolean | null;
   outcomes: boolean[];
   latenciesMs: number[];
 }
@@ -45,7 +59,11 @@ export class FailoverSorobanRpcClient implements ISorobanRpcClient {
   private readonly endpoints: EndpointHealth[];
   private readonly quarantineMs: number;
   private readonly probeTimeoutMs: number;
+  private readonly probeIntervalMs: number | null;
+  private readonly demoteAfterFailures: number;
   private readonly now: () => number;
+  private lastProbeAt = -Infinity;
+  private probeTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(endpoints: SorobanRpcEndpoint[], options: SorobanRpcFailoverOptions = {}) {
     if (endpoints.length === 0) throw new Error('At least one Soroban RPC endpoint is required.');
@@ -77,15 +95,61 @@ export class FailoverSorobanRpcClient implements ISorobanRpcClient {
         'Soroban RPC recovery probe timeout must be between 100 and 30000 milliseconds.',
       );
     }
+    this.probeIntervalMs = options.probeIntervalMs ?? null;
+    if (
+      this.probeIntervalMs !== null &&
+      (!Number.isFinite(this.probeIntervalMs) || this.probeIntervalMs < 100)
+    ) {
+      throw new Error('Soroban RPC probe interval must be at least 100 milliseconds.');
+    }
+    this.demoteAfterFailures = options.demoteAfterFailures ?? 1;
+    if (!Number.isInteger(this.demoteAfterFailures) || this.demoteAfterFailures < 1) {
+      throw new Error('Soroban RPC demoteAfterFailures must be a positive integer.');
+    }
     this.now = options.now ?? Date.now;
-    this.endpoints = endpoints.map((endpoint) => ({
+    this.endpoints = endpoints.map((endpoint, index) => ({
       ...endpoint,
+      index,
       primary: endpoint.url === primaryUrl,
       quarantineUntil: 0,
       consecutiveFailures: 0,
+      lastProbeHealthy: null,
       outcomes: [],
       latenciesMs: [],
     }));
+  }
+
+  public startHealthProbing(): void {
+    if (this.probeTimer || this.probeIntervalMs === null) return;
+    this.probeTimer = setInterval(() => {
+      void this.probeAllEndpoints();
+    }, this.probeIntervalMs);
+    this.probeTimer.unref?.();
+  }
+
+  public stopHealthProbing(): void {
+    if (this.probeTimer) {
+      clearInterval(this.probeTimer);
+      this.probeTimer = null;
+    }
+  }
+
+  public getEndpointHealthSnapshot(): EndpointHealthSnapshot[] {
+    const now = this.now();
+    return this.rankedEndpoints().map((endpoint) => ({
+      url: endpoint.url,
+      primary: endpoint.primary,
+      healthy: endpoint.quarantineUntil <= now && endpoint.lastProbeHealthy !== false,
+      quarantineUntil: endpoint.quarantineUntil,
+      consecutiveFailures: endpoint.consecutiveFailures,
+      averageLatencyMs: this.averageLatency(endpoint),
+      failureRate: this.failureRate(endpoint),
+    }));
+  }
+
+  public async probeAllEndpoints(): Promise<void> {
+    this.lastProbeAt = this.now();
+    await Promise.all(this.endpoints.map((endpoint) => this.probeSingleEndpoint(endpoint)));
   }
 
   public getAccount(
@@ -146,7 +210,11 @@ export class FailoverSorobanRpcClient implements ISorobanRpcClient {
     action: (client: ISorobanRpcClient) => Promise<T>,
     retryable = true,
   ): Promise<T> {
-    await this.probeRecoveredEndpoints();
+    if (this.probeIntervalMs !== null && this.now() - this.lastProbeAt >= this.probeIntervalMs) {
+      await this.probeAllEndpoints();
+    } else {
+      await this.probeRecoveredEndpoints();
+    }
     const candidates = this.rankedEndpoints();
     if (candidates.length === 0) {
       throw new SorobanRpcEndpointsUnavailableError(
@@ -184,30 +252,32 @@ export class FailoverSorobanRpcClient implements ISorobanRpcClient {
     const recovered = this.endpoints.filter(
       (endpoint) => endpoint.quarantineUntil > 0 && endpoint.quarantineUntil <= now,
     );
-    await Promise.all(
-      recovered.map(async (endpoint) => {
-        const startedAt = performance.now();
-        let timeout: ReturnType<typeof setTimeout> | undefined;
-        try {
-          const health = await Promise.race([
-            endpoint.client.getHealth(),
-            new Promise<never>((_, reject) => {
-              timeout = setTimeout(
-                () => reject(new Error('Soroban RPC recovery probe timed out.')),
-                this.probeTimeoutMs,
-              );
-            }),
-          ]);
-          if (health.status !== 'healthy')
-            throw new Error('Soroban RPC health check did not return healthy.');
-          this.recordRecovery(endpoint, performance.now() - startedAt);
-        } catch {
-          this.recordFailure(endpoint);
-        } finally {
-          if (timeout) clearTimeout(timeout);
-        }
-      }),
-    );
+    await Promise.all(recovered.map((endpoint) => this.probeSingleEndpoint(endpoint)));
+  }
+
+  private async probeSingleEndpoint(endpoint: EndpointHealth): Promise<void> {
+    const startedAt = performance.now();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const health = await Promise.race([
+        endpoint.client.getHealth(),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error('Soroban RPC recovery probe timed out.')),
+            this.probeTimeoutMs,
+          );
+        }),
+      ]);
+      if (health.status !== 'healthy')
+        throw new Error('Soroban RPC health check did not return healthy.');
+      endpoint.lastProbeHealthy = true;
+      this.recordRecovery(endpoint, performance.now() - startedAt);
+    } catch {
+      endpoint.lastProbeHealthy = false;
+      this.recordFailure(endpoint);
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
   }
 
   private rankedEndpoints(): EndpointHealth[] {
@@ -219,7 +289,9 @@ export class FailoverSorobanRpcClient implements ISorobanRpcClient {
         if (failureDifference !== 0) return failureDifference;
         const latencyDifference = this.averageLatency(left) - this.averageLatency(right);
         if (latencyDifference !== 0) return latencyDifference;
-        return Number(right.primary) - Number(left.primary);
+        const primaryDifference = Number(right.primary) - Number(left.primary);
+        if (primaryDifference !== 0) return primaryDifference;
+        return left.index - right.index;
       });
   }
 
@@ -257,7 +329,10 @@ export class FailoverSorobanRpcClient implements ISorobanRpcClient {
     endpoint.consecutiveFailures += 1;
     endpoint.outcomes.push(true);
     if (endpoint.outcomes.length > 20) endpoint.outcomes.shift();
-    const backoff = Math.min(this.quarantineMs * 2 ** (endpoint.consecutiveFailures - 1), 300_000);
-    endpoint.quarantineUntil = this.now() + backoff;
+    if (endpoint.consecutiveFailures >= this.demoteAfterFailures) {
+      const exponent = endpoint.consecutiveFailures - this.demoteAfterFailures;
+      const backoff = Math.min(this.quarantineMs * 2 ** exponent, 300_000);
+      endpoint.quarantineUntil = this.now() + backoff;
+    }
   }
 }

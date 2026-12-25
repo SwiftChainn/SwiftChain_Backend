@@ -15,6 +15,8 @@ import {
   SocketData,
   TypedSocket,
   DeliveryStatusUpdatedPayload,
+  EscrowLifecycleSocketPayload,
+  HandoffEventPayload,
   ChatMessagePayload,
   TypingPayload,
   ReadReceiptPayload,
@@ -32,13 +34,9 @@ import {
 } from './topics';
 import jwt from 'jsonwebtoken';
 
-const DELIVERY_ROOM_PREFIX = 'delivery:';
+const NOTIFICATION_ROOM_PREFIX = 'notifications:';
 
-const deliveryRoom = (deliveryId: string): string => `${DELIVERY_ROOM_PREFIX}${deliveryId}`;
-
-/** The delivery id of a `delivery:<id>` room, or null for any other room. */
-const parseDeliveryRoom = (room: string): string | null =>
-  room.startsWith(DELIVERY_ROOM_PREFIX) ? room.slice(DELIVERY_ROOM_PREFIX.length) : null;
+export const notificationRoom = (userId: string): string => `${NOTIFICATION_ROOM_PREFIX}${userId}`;
 
 /**
  * The live server instance, captured by {@link initializeSocketServer} and
@@ -130,6 +128,26 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
     // Register the connection in the service layer with token expiration
     socketService.registerConnection(socket, userId, tokenExp);
 
+    // Register per-connection backpressure policy (#403)
+    backpressureManager.registerConnection(socket.id, (reason) => {
+      socket.emit('disconnect_notice', {
+        socketId: socket.id,
+        userId: socket.data.userId,
+        reason,
+        connectedDurationMs: Date.now() - socket.data.connectedAt,
+      });
+      socket.disconnect(true);
+    });
+
+    // Issue initial opaque feed cursor and replay missed events if reconnecting with cursor (#404)
+    const initialCursor = eventFeedService.issueCursor({ connectionId: socket.id });
+    socket.emit('feed_cursor', initialCursor);
+
+    const handshakeCursor = extractFeedCursor(socket);
+    if (handshakeCursor) {
+      void replayCursorForSocket(socket, handshakeCursor);
+    }
+
     // ── offline sync handler ─────────────────────────────────────────────────
     registerSyncHandler(socket);
 
@@ -175,7 +193,49 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
     // ── pong handler ────────────────────────────────────────────────────────
     socket.on('pong', (payload: PongPayload) => {
       socketService.handlePong(socket, payload);
+      if (typeof payload?.latency === 'number') {
+        backpressureManager.recordLatency(socket.id, payload.latency, (buffered) => {
+          socket.emit(buffered.eventName as ContractSocketEventName, buffered.payload as never);
+        });
+      }
     });
+
+    // ── topic-based subscribe/unsubscribe (#402) ─────────────────────────────
+    socket.on(
+      'subscribe',
+      (payload: TopicSubscribePayload, ack?: (res: TopicSubscriptionAck) => void) => {
+        const result = topicSubscriptionManager.subscribe(socket.id, payload);
+        socket.emit('subscribe_ack', result);
+        if (typeof ack === 'function') {
+          ack(result);
+        }
+      },
+    );
+
+    socket.on(
+      'unsubscribe',
+      (payload: TopicSubscribePayload, ack?: (res: TopicSubscriptionAck) => void) => {
+        const result = topicSubscriptionManager.unsubscribe(socket.id, payload);
+        socket.emit('unsubscribe_ack', result);
+        if (typeof ack === 'function') {
+          ack(result);
+        }
+      },
+    );
+
+    // ── cursor-based event feed resume (#404) ────────────────────────────────
+    socket.on(
+      'feed:resume',
+      async (
+        payload: { cursor: string; limit?: number },
+        ack?: (res: ReplayFromCursorResult) => void,
+      ) => {
+        const result = await replayCursorForSocket(socket, payload?.cursor, payload?.limit);
+        if (typeof ack === 'function') {
+          ack(result);
+        }
+      },
+    );
 
     // ── room join tracking ───────────────────────────────────────────────────
     socket.on('join_room', async (room: string) => {
@@ -192,10 +252,7 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
       const deliveryId = parseDeliveryRoom(room);
       if (deliveryId !== null) {
         try {
-          const allowed = await chatMessageService.canAccessDelivery(
-            socket.data.userId,
-            deliveryId,
-          );
+          const allowed = await canJoinDeliveryRoom(socket.data.userId, deliveryId);
           if (!allowed) {
             logger.warn(`[Socket] id=${socket.id} denied join for room="${room}"`);
             socket.emit('chat_error', {
@@ -382,6 +439,7 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
 
     // ── room leave tracking ──────────────────────────────────────────────────
     socket.on('leave_room', (room: string) => {
+      if (room.startsWith(NOTIFICATION_ROOM_PREFIX)) return;
       socket.leave(room);
       const deliveryId = parseDeliveryRoom(room);
       if (deliveryId !== null) {
@@ -398,6 +456,8 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
       // Record disconnection in metrics
       socketMetricsService.recordDisconnection();
 
+      topicSubscriptionManager.clearSocket(socket.id);
+      backpressureManager.unregisterConnection(socket.id);
       socketService.handleDisconnect(socket, reason);
     });
 
@@ -413,6 +473,15 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
   // Capture the live instance so server-side emitters (indexer, jobs) can
   // broadcast without holding a reference to the HTTP server.
   liveServer = io;
+
+  eventFeedService.setEmitter({
+    emitContractEvent: (frame) => {
+      emitContractEventToRooms(io, frame);
+    },
+    emitContractEventUpdated: (frame) => {
+      emitContractEventUpdateToRooms(io, frame);
+    },
+  });
 
   logger.info('[Socket] Socket.IO server initialised and health-check loop started');
 
@@ -448,6 +517,79 @@ export function emitDeliveryStatusUpdated(
   });
 }
 
+/** Broadcast a confirmed escrow transition only to its delivery and participants. */
+export function emitEscrowLifecycle(
+  deliveryId: string,
+  participantIds: readonly string[],
+  payload: EscrowLifecycleSocketPayload,
+): void {
+  if (!liveServer) {
+    logger.warn(
+      `[Socket] ${
+        payload.status === 'locked' ? 'escrow_locked' : 'escrow_released'
+      } dropped for delivery=${deliveryId} — Socket.IO server not initialised`,
+    );
+    return;
+  }
+
+  const event = payload.status === 'locked' ? 'escrow_locked' : 'escrow_released';
+  liveServer.to(deliveryRoom(deliveryId)).emit(event, payload);
+  const rooms = new Set(participantIds.filter((userId) => userId.length > 0).map(notificationRoom));
+  for (const room of rooms) {
+    liveServer.to(room).emit(event, payload);
+  }
+}
+
+/** Broadcast a successful or failed handoff verification to the delivery room. */
+export function emitHandoffEvent(deliveryId: string, payload: HandoffEventPayload): void {
+  if (!liveServer) {
+    logger.warn(
+      `[Socket] handoff_event dropped for delivery=${deliveryId} — Socket.IO server not initialised`,
+    );
+    return;
+  }
+  liveServer.to(`delivery:${deliveryId}`).emit('handoff_event', payload);
+}
+
+/**
+ * Broadcast a validated, typed on-chain `contract_event` frame to the
+ * scoped delivery room and global admin channel.
+ */
+export function emitContractEvent(frame: ContractEventFrame): boolean {
+  if (!liveServer) {
+    logger.warn(
+      `[Socket] contract_event dropped for eventId=${frame.eventId} — Socket.IO server not initialised`,
+    );
+    return false;
+  }
+  return emitContractEventToRooms(liveServer, frame);
+}
+
+/**
+ * Broadcast a batch of `contract_event` frames in ascending ledger order.
+ */
+export function emitOrderedContractEvents(frames: readonly ContractEventFrame[]): number {
+  if (!liveServer) {
+    logger.warn('[Socket] contract_event batch dropped — Socket.IO server not initialised');
+    return 0;
+  }
+  return emitOrderedContractEventsToRooms(liveServer, frames);
+}
+
+/**
+ * Broadcast a confirmation-count update (`contract_event_updated`) for a
+ * previously emitted contract event.
+ */
+export function emitContractEventUpdated(frame: ContractEventUpdatedFrame): boolean {
+  if (!liveServer) {
+    logger.warn(
+      `[Socket] contract_event_updated dropped for eventId=${frame.eventId} — Socket.IO server not initialised`,
+    );
+    return false;
+  }
+  return emitContractEventUpdateToRooms(liveServer, frame);
+}
+
 /**
  * Gracefully shut down the Socket.IO server:
  *   - Stop the health-check loop.
@@ -464,6 +606,7 @@ export async function shutdownSocketServer(io: TypedServer): Promise<void> {
   // Drop the emit target first so a late in-flight emit logs instead of
   // writing to a closing server.
   liveServer = null;
+  eventFeedService.setEmitter(null);
   const activeBefore = socketService.getConnectionCount();
   logger.info(`[Socket] Draining ${activeBefore} active connection(s)...`);
 
@@ -548,4 +691,75 @@ function _extractToken(socket: TypedSocket): string | undefined {
   }
 
   return undefined;
+}
+
+function extractFeedCursor(socket: TypedSocket): string | undefined {
+  const auth = socket.handshake.auth as Record<string, unknown>;
+  if (typeof auth?.cursor === 'string' && auth.cursor.trim()) {
+    return auth.cursor.trim();
+  }
+  const queryCursor = socket.handshake.query?.cursor;
+  if (typeof queryCursor === 'string' && queryCursor.trim()) {
+    return queryCursor.trim();
+  }
+  return undefined;
+}
+
+async function replayCursorForSocket(
+  socket: TypedSocket,
+  cursor: string,
+  limit?: number,
+): Promise<ReplayFromCursorResult> {
+  try {
+    const result = await eventFeedService.replayFromCursor(cursor, {
+      limit,
+      connectionId: socket.id,
+    });
+
+    if (!result.success) {
+      socket.emit('feed_error', {
+        code: result.error?.code ?? 'INVALID_CURSOR',
+        message: result.error?.message ?? 'Invalid feed cursor',
+      });
+      return result;
+    }
+
+    let replayedCount = 0;
+    for (const frame of result.frames) {
+      if (!topicSubscriptionManager.matchesTopicFilter(socket.id, frame)) {
+        continue;
+      }
+      socket.emit(ContractSocketEventName.CONTRACT_EVENT, frame);
+      replayedCount += 1;
+    }
+
+    if (result.nextCursor) {
+      socket.emit('feed_cursor', {
+        cursor: result.nextCursor,
+        ledger: result.lastLedger,
+        eventIndex: result.lastEventIndex,
+      });
+    }
+
+    socket.emit('feed_replay_complete', {
+      replayedCount,
+      nextCursor: result.nextCursor,
+      hasMore: result.hasMore,
+    });
+
+    return result;
+  } catch (err) {
+    const message = (err as Error).message || 'Failed to replay events from cursor';
+    logger.error(`[Socket] Cursor replay failed for socketId=${socket.id}: ${message}`);
+    socket.emit('feed_error', { code: 'REPLAY_FAILED', message });
+    return {
+      success: false,
+      frames: [],
+      nextCursor: null,
+      hasMore: false,
+      lastLedger: 0,
+      lastEventIndex: 0,
+      error: { code: 'INVALID_CURSOR', message },
+    };
+  }
 }
