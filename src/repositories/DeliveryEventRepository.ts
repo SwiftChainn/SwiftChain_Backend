@@ -112,49 +112,23 @@ export class DeliveryEventRepository extends BaseRepository<IDeliveryEvent> {
   }
 
   /**
-   * Remove unconfirmed phantom milestones created during an optimistic transition
-   * that later reverted on-chain, preserving gapless ordering for subsequent events.
+   * Up to `limit` events with `seq > afterSeq`, oldest first.
+   *
+   * Keyset pagination over the unique `(delivery, seq)` index: unlike
+   * skip/limit, a page boundary cannot shift when new events are appended
+   * between requests, which is what makes cursor replay gapless.
    */
-  async deletePhantomMilestones(
-    deliveryId: Types.ObjectId | string,
-    events: DeliveryMilestone[],
-    revertedTxHash?: string,
-  ): Promise<number> {
-    if (!this.isValidId(String(deliveryId)) || events.length === 0) return 0;
-
-    const filter: Record<string, unknown> = {
-      delivery: new Types.ObjectId(String(deliveryId)),
-      event: { $in: events },
-    };
-    if (revertedTxHash) {
-      filter['payload.transactionHash'] = revertedTxHash;
-    }
-
-    const result = await this.model.deleteMany(filter).exec();
-    return result.deletedCount ?? 0;
-  }
-
-  /**
-   * Inspect recorded milestone history to determine the last valid status
-   * before an optimistic transition occurred.
-   */
-  async findLatestStatusBefore(
-    deliveryId: Types.ObjectId | string,
-    excludedStatuses: DeliveryStatus[],
-  ): Promise<DeliveryStatus | null> {
-    if (!this.isValidId(String(deliveryId))) return null;
-
-    const latest = await this.model
-      .findOne({
-        delivery: new Types.ObjectId(String(deliveryId)),
-        toStatus: { $nin: excludedStatuses },
-      })
-      .sort({ seq: -1 })
-      .select('toStatus')
-      .lean()
+  async listAfterSeq(
+    deliveryId: string,
+    afterSeq: number,
+    limit: number,
+  ): Promise<IDeliveryEvent[]> {
+    if (!this.isValidId(deliveryId)) return [];
+    return this.model
+      .find({ delivery: deliveryId, seq: { $gt: afterSeq } })
+      .sort({ seq: 1 })
+      .limit(limit)
       .exec();
-
-    return latest?.toStatus ?? null;
   }
 }
 

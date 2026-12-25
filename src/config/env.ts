@@ -111,6 +111,20 @@ interface EnvConfig {
   SOCKET_SUBSCRIPTION_TOKEN_MAX_TTL_SECONDS: number;
   /** Maximum location updates accepted in a single offline-sync batch. Default: 500 */
   SYNC_BATCH_SIZE_LIMIT: number;
+  /** Maximum delivery events returned in one reconnect-replay page. Default: 100 */
+  SOCKET_REPLAY_MAX_BATCH: number;
+  /** Age (ms) after which a replay cursor is rejected as stale. Default: 86400000 (24h) */
+  SOCKET_REPLAY_CURSOR_TTL_MS: number;
+  /** Maximum stream rooms (topics) one connection may join. Default: 50 */
+  SOCKET_MAX_TOPICS_PER_CONNECTION: number;
+  /** Sustained client→server messages per second per connection. Default: 20 */
+  SOCKET_MAX_MESSAGES_PER_SECOND: number;
+  /** Short burst of client→server messages allowed above the sustained rate. Default: 40 */
+  SOCKET_MESSAGE_BURST: number;
+  /** Outbound frames that may be pending to one connection before new frames are dropped. Default: 1000 */
+  SOCKET_MAX_BACKLOG: number;
+  /** User ids of whitelisted service accounts exempt from socket rate limits. Default: none */
+  SOCKET_RATE_LIMIT_EXEMPT_USER_IDS: string[];
 
   // ── Driver location ingestion ─────────────────────────────────
   /** TTL (s) of the Redis dedup key for a location update. Default: 60 */
@@ -528,6 +542,33 @@ const envSchema = z.object({
     .default(300),
   SOCKET_SUBSCRIPTION_TOKEN_MAX_TTL_SECONDS: z.coerce.number().int().min(30).default(3600),
   SYNC_BATCH_SIZE_LIMIT: z.coerce.number().int().min(1).max(10000).default(500),
+  SOCKET_REPLAY_MAX_BATCH: numeric(z.coerce.number().int().min(1).max(1000).default(100)),
+  SOCKET_REPLAY_CURSOR_TTL_MS: numeric(
+    z.coerce
+      .number()
+      .int()
+      .min(1000)
+      .default(24 * 60 * 60 * 1000),
+  ),
+  SOCKET_MAX_TOPICS_PER_CONNECTION: numeric(z.coerce.number().int().min(1).max(1000).default(50)),
+  SOCKET_MAX_MESSAGES_PER_SECOND: numeric(z.coerce.number().int().min(1).max(1000).default(20)),
+  SOCKET_MESSAGE_BURST: numeric(z.coerce.number().int().min(1).max(10000).default(40)),
+  SOCKET_MAX_BACKLOG: numeric(z.coerce.number().int().min(1).max(100000).default(1000)),
+  SOCKET_RATE_LIMIT_EXEMPT_USER_IDS: z
+    .preprocess(blankToUndefined, z.string().default(''))
+    .transform((value) =>
+      value
+        .split(',')
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0),
+    )
+    .pipe(
+      z.array(
+        z
+          .string()
+          .regex(/^[a-f0-9]{24}$/i, 'must be a comma-separated list of 24-character ObjectIds'),
+      ),
+    ),
 
   // ── Driver location ingestion ─────────────────────────────────
   LOCATION_DEDUP_TTL_SECONDS: z.coerce.number().int().min(1).default(60),
@@ -765,6 +806,12 @@ if (env.UPLOAD_STORAGE_DRIVER === 's3' && !env.AWS_S3_BUCKET) {
 
 if (env.DRIVER_PROXIMITY_DEFAULT_RADIUS_M > env.DRIVER_PROXIMITY_MAX_RADIUS_M) {
   console.error('❌ DRIVER_PROXIMITY_DEFAULT_RADIUS_M cannot exceed DRIVER_PROXIMITY_MAX_RADIUS_M');
+  process.exit(1);
+}
+
+if (env.SOCKET_MESSAGE_BURST < env.SOCKET_MAX_MESSAGES_PER_SECOND) {
+  // eslint-disable-next-line no-console
+  console.error('❌ SOCKET_MESSAGE_BURST cannot be lower than SOCKET_MAX_MESSAGES_PER_SECOND');
   process.exit(1);
 }
 

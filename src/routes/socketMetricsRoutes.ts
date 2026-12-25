@@ -38,6 +38,10 @@ const router = Router();
  *         - heapTotalMB: Total allocated heap memory
  *         - rssMB: Resident set size (physical memory)
  *         - externalMB: Memory used by C++ addons
+ *       - **rateLimits** — Per-connection budget enforcement counters
+ *         - violations: refused subscriptions, dropped client messages and
+ *           dropped outbound frames, by limit
+ *         - exemptionsGranted: whitelisted service-account connections
  *       - **timestamp** — UTC ISO 8601 timestamp when metrics were sampled
  *
  *       This endpoint is non-blocking and safe to call frequently from load test
@@ -96,6 +100,25 @@ const router = Router();
  *                         externalMB:
  *                           type: number
  *                           example: 4.2
+ *                     rateLimits:
+ *                       type: object
+ *                       description: Per-connection budget enforcement since process start (aggregate only).
+ *                       properties:
+ *                         violations:
+ *                           type: object
+ *                           properties:
+ *                             TOPIC_LIMIT_EXCEEDED:
+ *                               type: integer
+ *                               example: 2
+ *                             MESSAGE_RATE_EXCEEDED:
+ *                               type: integer
+ *                               example: 140
+ *                             BACKLOG_EXCEEDED:
+ *                               type: integer
+ *                               example: 0
+ *                         exemptionsGranted:
+ *                           type: integer
+ *                           example: 1
  *                     timestamp:
  *                       type: string
  *                       format: date-time

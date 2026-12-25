@@ -5,6 +5,7 @@ import logger from '../config/logger';
 import { socketService } from './socket.service';
 import { registerSyncHandler } from './syncHandler';
 import { registerLocationHandler } from './locationHandler';
+import { registerReplayHandler } from './replayHandler';
 import { messageQueueService } from './messageQueue';
 import socketMetricsService from '../services/socketMetricsService';
 import {
@@ -22,21 +23,48 @@ import {
   ReadReceiptPayload,
 } from './socket.types';
 import { chatMessageService, InvalidChatMessageError } from './chatMessage.service';
-import { eventFeedService } from './eventFeedService';
 import {
-  socketSubscriptionTokenService,
-  SocketSubscriptionTokenError,
-} from '../services/socketSubscriptionTokenService';
-import {
-  deliveryTopicRoom,
-  isSubscriptionTopicAllowed,
-  SOCKET_EVENT_TOPICS,
-} from './topics';
+  AccessDenialReason,
+  fleetRoom,
+  PublishOptions,
+  TenantScopedEvent,
+  tenantIsolationService,
+} from './multiTenancy';
+import { createInboundRateLimiter, joinedTopicCount, streamRateLimiter } from './rateLimit';
+import { ADMIN_INDEXER_ROOM, AdminJoinDenialReason, adminChannel } from './adminChannel';
 import jwt from 'jsonwebtoken';
 
 const NOTIFICATION_ROOM_PREFIX = 'notifications:';
 
 export const notificationRoom = (userId: string): string => `${NOTIFICATION_ROOM_PREFIX}${userId}`;
+
+/** Client-facing explanation for a refused `join_room`. */
+const JOIN_DENIAL_MESSAGES: Record<AccessDenialReason | AdminJoinDenialReason, string> = {
+  unauthenticated: 'Authentication required',
+  unknown_scope: 'Unknown or unavailable stream',
+  not_a_member: 'Not a member of this stream',
+  not_admin: 'Admin role required',
+  audit_unavailable: 'Unable to join room',
+};
+
+/**
+ * Tenant-filtered fan-out of a delivery-scoped frame (see `multiTenancy.ts`).
+ * Fire-and-forget: a fan-out failure is logged and never fails the caller.
+ */
+function publishScoped<E extends TenantScopedEvent>(
+  io: TypedServer,
+  deliveryId: string,
+  event: E,
+  payload: Parameters<ServerToClientEvents[E]>[0],
+  options: PublishOptions,
+): void {
+  tenantIsolationService.publish(io, deliveryId, event, payload, options).catch((err: unknown) => {
+    logger.error(
+      `[Socket] ${event} fan-out failed for delivery=${deliveryId}: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    );
+  });
+}
 
 /**
  * The live server instance, captured by {@link initializeSocketServer} and
@@ -128,31 +156,52 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
     // Register the connection in the service layer with token expiration
     socketService.registerConnection(socket, userId, tokenExp);
 
-    // Register per-connection backpressure policy (#403)
-    backpressureManager.registerConnection(socket.id, (reason) => {
-      socket.emit('disconnect_notice', {
-        socketId: socket.id,
-        userId: socket.data.userId,
-        reason,
-        connectedDurationMs: Date.now() - socket.data.connectedAt,
+    // ── per-connection budgets ───────────────────────────────────────────────
+    // The message-rate check runs on every inbound packet before any handler.
+    streamRateLimiter.register(socket.id, userId);
+    socket.use(createInboundRateLimiter(socket, streamRateLimiter));
+
+    // ── tenant context ───────────────────────────────────────────────────────
+    // Resolved once from the database; room joins wait on it so nothing is
+    // authorised before we know who the connection belongs to.
+    const tenantReady = tenantIsolationService
+      .resolveContext(userId)
+      .then((tenant) => {
+        if (!tenant) return null;
+        socket.data.tenant = tenant;
+        streamRateLimiter.applyTenant(socket.id, tenant);
+        for (const fleetId of tenant.operatedFleetIds) {
+          const room = fleetRoom(fleetId);
+          const budget = streamRateLimiter.checkSubscription(
+            socket.id,
+            joinedTopicCount(socket),
+            room,
+          );
+          if (!budget.allowed) {
+            socket.emit('rate_limit_error', budget.error);
+            break;
+          }
+          socket.join(room);
+          socketService.trackRoomJoin(socket.id, room);
+        }
+        return tenant;
+      })
+      .catch((err: unknown) => {
+        logger.error(
+          `[Socket] Tenant context resolution failed for socketId=${socket.id}: ` +
+            `${err instanceof Error ? err.message : String(err)}`,
+        );
+        return null;
       });
-      socket.disconnect(true);
-    });
-
-    // Issue initial opaque feed cursor and replay missed events if reconnecting with cursor (#404)
-    const initialCursor = eventFeedService.issueCursor({ connectionId: socket.id });
-    socket.emit('feed_cursor', initialCursor);
-
-    const handshakeCursor = extractFeedCursor(socket);
-    if (handshakeCursor) {
-      void replayCursorForSocket(socket, handshakeCursor);
-    }
 
     // ── offline sync handler ─────────────────────────────────────────────────
     registerSyncHandler(socket);
 
     // ── real-time location broadcast handler ─────────────────────────────────
     registerLocationHandler(io, socket);
+
+    // ── reconnect replay of missed delivery events ───────────────────────────
+    registerReplayHandler(socket);
 
     // ── token refresh handler ─────────────────────────────────────────────────────
     socket.on('refresh_token', (payload: { token: string }) => {
@@ -249,26 +298,44 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
         return;
       }
 
-      const deliveryId = parseDeliveryRoom(room);
-      if (deliveryId !== null) {
-        try {
-          const allowed = await canJoinDeliveryRoom(socket.data.userId, deliveryId);
-          if (!allowed) {
-            logger.warn(`[Socket] id=${socket.id} denied join for room="${room}"`);
-            socket.emit('chat_error', {
-              event: 'join_room',
-              message: 'Not a participant of this delivery',
-              deliveryId,
-            });
-            return;
-          }
-        } catch (err) {
-          logger.error(`[Socket] join_room check failed room="${room}": ${(err as Error).message}`);
+      // Only known streams can be joined (delivery/fleet tenant rooms and the
+      // admin channel); unknown names are refused (no leak).
+      const deliveryId = parseDeliveryRoom(room) ?? undefined;
+      try {
+        const tenant = await tenantReady;
+        // The admin live channel has its own gate: a fresh DB role check plus an audit entry.
+        const decision =
+          room === ADMIN_INDEXER_ROOM
+            ? await adminChannel.authorizeJoin(socket.data.userId)
+            : await tenantIsolationService.authorizeSubscription(tenant, room);
+        if (!decision.allowed) {
           socket.emit('chat_error', {
             event: 'join_room',
-            message: 'Unable to join room',
+            message: JOIN_DENIAL_MESSAGES[decision.reason],
             deliveryId,
           });
+          return;
+        }
+      } catch (err) {
+        logger.error(`[Socket] join_room check failed room="${room}": ${(err as Error).message}`);
+        socket.emit('chat_error', {
+          event: 'join_room',
+          message: 'Unable to join room',
+          deliveryId,
+        });
+        return;
+      }
+
+      // Topic budget, checked synchronously right before the join so that
+      // concurrent join_room requests cannot overshoot it. Re-joins are free.
+      if (!socket.rooms.has(room)) {
+        const budget = streamRateLimiter.checkSubscription(
+          socket.id,
+          joinedTopicCount(socket),
+          room,
+        );
+        if (!budget.allowed) {
+          socket.emit('rate_limit_error', budget.error);
           return;
         }
       }
@@ -281,6 +348,9 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
       }
       socketService.trackRoomJoin(socket.id, room);
       logger.info(`[Socket] id=${socket.id} joined room="${room}"`);
+
+      // Give a newly joined admin the current picture instead of a blank dashboard.
+      if (room === ADMIN_INDEXER_ROOM) adminChannel.sendSnapshot(socket);
     });
 
     socket.on('join_topic', (payload) => {
@@ -337,13 +407,19 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
 
       try {
         const saved = await chatMessageService.createDeliveryMessage(deliveryId, userId, payload);
-        io.to(deliveryTopicRoom(deliveryId, 'message')).emit('message', {
-          id: String(saved._id),
+        publishScoped(
+          io,
           deliveryId,
-          content: saved.content,
-          sender: { userId, role: saved.senderRole },
-          createdAt: new Date(saved.createdAt).toISOString(),
-        });
+          'message',
+          {
+            id: String(saved._id),
+            deliveryId,
+            content: saved.content,
+            sender: { userId, role: saved.senderRole },
+            createdAt: new Date(saved.createdAt).toISOString(),
+          },
+          { audience: 'participants' },
+        );
       } catch (err) {
         const message =
           err instanceof InvalidChatMessageError ? err.message : 'Failed to send message';
@@ -371,11 +447,13 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
       ) {
         return;
       }
-      socket.to(deliveryTopicRoom(deliveryId, 'typing')).emit('typing', {
+      publishScoped(
+        io,
         deliveryId,
-        userId,
-        isTyping: Boolean(payload.isTyping),
-      });
+        'typing',
+        { deliveryId, userId, isTyping: Boolean(payload.isTyping) },
+        { audience: 'participants', exceptSocketId: socket.id },
+      );
     });
 
     socket.on('read_receipt', async (payload: ReadReceiptPayload) => {
@@ -402,12 +480,13 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
           userId,
         );
         if (messageIds.length === 0) return;
-        socket.to(deliveryTopicRoom(deliveryId, 'read_receipt')).emit('read_receipt', {
+        publishScoped(
+          io,
           deliveryId,
-          userId,
-          messageIds,
-          readAt: new Date().toISOString(),
-        });
+          'read_receipt',
+          { deliveryId, userId, messageIds, readAt: new Date().toISOString() },
+          { audience: 'participants', exceptSocketId: socket.id },
+        );
       } catch (err) {
         const message =
           err instanceof InvalidChatMessageError ? err.message : 'Failed to record read receipt';
@@ -456,8 +535,7 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
       // Record disconnection in metrics
       socketMetricsService.recordDisconnection();
 
-      topicSubscriptionManager.clearSocket(socket.id);
-      backpressureManager.unregisterConnection(socket.id);
+      streamRateLimiter.release(socket.id);
       socketService.handleDisconnect(socket, reason);
     });
 
@@ -469,6 +547,9 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
 
   // ─── Application-level health checks ──────────────────────────────────────
   socketService.startHealthChecks(io);
+
+  // ─── Admin live channel (indexer health) ──────────────────────────────────
+  adminChannel.attach(io);
 
   // Capture the live instance so server-side emitters (indexer, jobs) can
   // broadcast without holding a reference to the HTTP server.
@@ -494,10 +575,12 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
  * realtime emits route through here — including server-side pushes from
  * background services such as the escrow indexer below.
  *
- * Broadcast a chain-confirmed delivery status change to the delivery's room
- * (`delivery:<id>`, joined via `join_room`). Safe to call before the server
- * is initialised or after shutdown: it logs and returns instead of throwing,
- * so a socket outage can never fail the indexer's DB write (issue #212).
+ * Push a chain-confirmed delivery status change to the delivery's tenant:
+ * its participants (`delivery:<id>`) and the operators of the owning fleet
+ * (`fleet:<id>`), each frame filtered per recipient (issue #406). Safe to call
+ * before the server is initialised or after shutdown: it logs and returns
+ * instead of throwing, so a socket outage can never fail the indexer's DB
+ * write (issue #212).
  *
  * @param deliveryId - Delivery the status change applies to; names the room.
  * @param payload    - Contract id, delivery id and new status to broadcast.
@@ -531,16 +614,12 @@ export function emitEscrowLifecycle(
     );
     return;
   }
-
-  const event = payload.status === 'locked' ? 'escrow_locked' : 'escrow_released';
-  liveServer.to(deliveryRoom(deliveryId)).emit(event, payload);
-  const rooms = new Set(participantIds.filter((userId) => userId.length > 0).map(notificationRoom));
-  for (const room of rooms) {
-    liveServer.to(room).emit(event, payload);
-  }
+  publishScoped(liveServer, deliveryId, 'delivery_status_updated', payload, {
+    audience: 'tenant',
+  });
 }
 
-/** Broadcast a successful or failed handoff verification to the delivery room. */
+/** Push a successful or failed handoff verification to the delivery's tenant. */
 export function emitHandoffEvent(deliveryId: string, payload: HandoffEventPayload): void {
   if (!liveServer) {
     logger.warn(
@@ -548,7 +627,7 @@ export function emitHandoffEvent(deliveryId: string, payload: HandoffEventPayloa
     );
     return;
   }
-  liveServer.to(`delivery:${deliveryId}`).emit('handoff_event', payload);
+  publishScoped(liveServer, deliveryId, 'handoff_event', payload, { audience: 'tenant' });
 }
 
 /**
@@ -601,7 +680,7 @@ export function emitContractEventUpdated(frame: ContractEventUpdatedFrame): bool
  */
 export async function shutdownSocketServer(io: TypedServer): Promise<void> {
   socketService.stopHealthChecks();
-  eventFeedService.flushAll();
+  adminChannel.detach();
 
   // Drop the emit target first so a late in-flight emit logs instead of
   // writing to a closing server.

@@ -22,7 +22,7 @@ import {
   MILESTONE_BY_STATUS,
 } from '../models/DeliveryEvent';
 import { emitDeliveryStatusUpdated } from '../sockets/connectionHandler';
-import type { EscrowVerificationResponse } from '../interfaces/escrowVerification';
+import { replayService } from '../sockets/replay.service';
 
 /** Describes the milestone being raised for a delivery that has just committed a status change. */
 export interface MilestoneInput {
@@ -203,6 +203,7 @@ export class DeliveryService {
         event: event.name,
         seq: record?.seq,
         occurredAt: (record?.occurredAt ?? new Date()).toISOString(),
+        cursor: record ? replayService.issueCursor(deliveryId, record.seq) : undefined,
       });
     });
 

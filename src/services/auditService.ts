@@ -2,16 +2,11 @@ import crypto from 'crypto';
 import { FilterQuery, Types } from 'mongoose';
 import AuditLog, { IAuditLog } from '../models/AuditLog';
 
-export type HandoffAuditOutcome =
-  | 'verified'
-  | 'success'
-  | 'invalid'
-  | 'forged'
-  | 'expired'
-  | 'reused'
-  | 'revoked'
-  | 'malformed'
-  | 'network-failure';
+/** An ObjectId for a well-formed id, or null so a malformed one never fails the audit write. */
+const toObjectIdOrNull = (id: string): Types.ObjectId | null =>
+  Types.ObjectId.isValid(id) ? new Types.ObjectId(id) : null;
+
+export type HandoffAuditOutcome = 'verified' | 'invalid' | 'expired' | 'reused';
 
 export interface HandoffScanInput {
   deliveryId?: string;
@@ -23,147 +18,60 @@ export interface HandoffScanInput {
   actorId?: string;
 }
 
-/** Structured verification actions recorded for compliance and forensics. */
-export const VERIFICATION_AUDIT_ACTIONS = [
-  'verification.request',
-  'proof.view',
-  'proof.export',
-] as const;
+/** Audit action recorded whenever a platform admin is granted a tenant-scoped stream. */
+export const GLOBAL_STREAM_ACCESS_ACTION = 'socket.stream.global_access';
 
-export type VerificationAuditAction = (typeof VERIFICATION_AUDIT_ACTIONS)[number];
-
-export type VerificationAuditOutcome =
-  | 'verified'
-  | 'unverified'
-  | 'stale'
-  | 'not_found'
-  | 'forbidden'
-  | 'error';
-
-/** Input for one verification, proof-view, or proof-export audit event. */
-export interface VerificationAuditInput {
-  action: VerificationAuditAction;
-  outcome: VerificationAuditOutcome;
-  escrowId?: string | null;
-  proofDigest?: string | null;
-  proofVersion?: string | null;
-  /** Authenticated user id, when the request is authenticated. */
-  actorId?: string | null;
-  /**
-   * Bearer token or public verification token. Only a SHA-256 fingerprint is
-   * persisted so raw credentials never enter the audit log.
-   */
-  actorToken?: string | null;
-  /** True for unauthenticated/public verification calls. */
-  public?: boolean;
-  ip?: string | null;
-  userAgent?: string | null;
-  metadata?: Record<string, unknown> | null;
-}
-
-export interface VerificationAuditQuery {
-  page?: number;
-  limit?: number;
-  action?: VerificationAuditAction;
-  outcome?: VerificationAuditOutcome;
-  escrowId?: string;
-  actorId?: string;
-  public?: boolean;
-  ip?: string;
-  from?: Date;
-  to?: Date;
-}
-
-export interface VerificationAuditPage {
-  items: IAuditLog[];
-  total: number;
-  page: number;
-  limit: number;
-  totalPages: number;
-}
-
-/** One-way fingerprint so tokens can be correlated without storing secrets. */
-export function fingerprintAuditToken(token: string): string {
-  return crypto.createHash('sha256').update(token).digest('hex');
-export interface HandoffQrRegenerationInput {
-  deliveryId: string;
-  actorId?: string;
-  /** Why the token was (re)issued; see QrRegenerationReason in deliveryQrService. */
-  reason: string;
-  /** True when a prior token existed and was invalidated by this issuance. */
-  regenerated: boolean;
-  previousTokenHash: string | null;
-  newTokenHash: string;
-  previousExpiresAt: Date | null;
-  expiresAt: Date;
-  ttlSeconds: number;
-}
-
-export interface CompletionOverrideAuditInput {
-  deliveryId: string;
+export interface StreamAccessInput {
   actorId: string;
-  role: string;
-  reason: string;
+  /** Room name the admin subscribed to, e.g. `fleet:<id>`. */
+  stream: string;
+  targetType: 'Delivery' | 'Fleet';
+  targetId: string;
+}
+
+/** Audit action recorded for every attempt to join an admin-only live channel. */
+export const ADMIN_CHANNEL_ACCESS_ACTION = 'socket.admin_channel.access';
+
+export interface AdminChannelAccessInput {
+  actorId: string;
+  channel: string;
+  outcome: 'granted' | 'denied';
+  reason?: string;
 }
 
 export class AuditService {
   private queue: Array<Record<string, unknown>> = [];
 
-  /**
-   * Persist one handoff QR issuance/regeneration audit record (issue #380).
-   * Written immediately rather than queued: a regeneration must not report
-   * success without its audit trail. Only token hashes are stored, never
-   * the token itself.
-   */
-  async recordHandoffQrRegeneration(input: HandoffQrRegenerationInput): Promise<void> {
+  /** Record an attempt to join an admin-only channel, granted or denied. */
+  async recordAdminChannelAccess(input: AdminChannelAccessInput): Promise<void> {
     await AuditLog.create({
-      action: input.regenerated ? 'handoff.qr_regenerated' : 'handoff.qr_issued',
-      actor:
-        input.actorId && Types.ObjectId.isValid(input.actorId)
-          ? new Types.ObjectId(input.actorId)
-          : null,
-      targetType: 'Delivery',
-      targetId: Types.ObjectId.isValid(input.deliveryId)
-        ? new Types.ObjectId(input.deliveryId)
-        : null,
-      description: input.regenerated
-        ? `Handoff QR regenerated (${input.reason}); prior token invalidated`
-        : `Handoff QR issued (${input.reason})`,
+      action: ADMIN_CHANNEL_ACCESS_ACTION,
+      actor: toObjectIdOrNull(input.actorId),
+      targetType: 'SocketChannel',
+      targetId: null,
+      description: `Admin channel ${input.channel} access ${input.outcome}`,
       meta: {
-        reason: input.reason,
-        regenerated: input.regenerated,
-        previousTokenHash: input.previousTokenHash,
-        newTokenHash: input.newTokenHash,
-        previousExpiresAt: input.previousExpiresAt?.toISOString() ?? null,
-        expiresAt: input.expiresAt.toISOString(),
-        ttlSeconds: input.ttlSeconds,
+        channel: input.channel,
+        outcome: input.outcome,
+        reason: input.reason ?? null,
         timestamp: new Date().toISOString(),
       },
     });
   }
 
   /**
-   * Audit-log an admin/enterprise completion override (issue #381).
-   *
-   * Written synchronously (not queued like handoff scans) and allowed to
-   * throw: the override path fails closed if the audit entry cannot be
-   * recorded, so a delivery is never completed by override off the record.
+   * Record a platform admin subscribing to another tenant's event stream.
+   * Written immediately (not batched): cross-tenant access must be traceable
+   * even if the process dies right after the grant.
    */
-  async recordCompletionOverride(input: CompletionOverrideAuditInput): Promise<void> {
+  async recordStreamAccess(input: StreamAccessInput): Promise<void> {
     await AuditLog.create({
-      action: 'delivery.completion_override',
-      actor: Types.ObjectId.isValid(input.actorId) ? new Types.ObjectId(input.actorId) : null,
-      targetType: 'Delivery',
-      targetId: Types.ObjectId.isValid(input.deliveryId)
-        ? new Types.ObjectId(input.deliveryId)
-        : null,
-      description: `Delivery completed by ${input.role} override without verified on-chain handoff proof: ${input.reason}`,
-      meta: {
-        actorId: input.actorId,
-        role: input.role,
-        reason: input.reason,
-        timestamp: new Date().toISOString(),
-      },
+      action: GLOBAL_STREAM_ACCESS_ACTION,
+      actor: toObjectIdOrNull(input.actorId),
+      targetType: input.targetType,
+      targetId: toObjectIdOrNull(input.targetId),
+      description: `Admin subscribed to ${input.stream}`,
+      meta: { stream: input.stream, timestamp: new Date().toISOString() },
     });
   }
 

@@ -13,6 +13,7 @@
  */
 
 import logger from '../config/logger';
+import type { RateLimitViolationCode } from '../sockets/socket.types';
 
 export interface LatencySnapshot {
   p50: number;
@@ -27,10 +28,12 @@ export interface MemorySnapshot {
   externalMB: number;
 }
 
-export interface BackpressureMetricsSnapshot {
-  totalDrops: number;
-  totalDisconnects: number;
-  dropsByConnection: Record<string, number>;
+/** Aggregate per-connection budget enforcement counters (no per-user data). */
+export interface RateLimitMetrics {
+  /** Refused subscriptions, refused client messages and dropped frames, by limit. */
+  violations: Record<RateLimitViolationCode, number>;
+  /** Connections granted a service-account exemption since process start. */
+  exemptionsGranted: number;
 }
 
 export interface SocketMetrics {
@@ -41,7 +44,12 @@ export interface SocketMetrics {
   messageLatencyMs: LatencySnapshot;
   backpressure: BackpressureMetricsSnapshot;
   memoryUsageBytes: MemorySnapshot;
+  rateLimits: RateLimitMetrics;
   timestamp: string;
+}
+
+function emptyViolations(): Record<RateLimitViolationCode, number> {
+  return { TOPIC_LIMIT_EXCEEDED: 0, MESSAGE_RATE_EXCEEDED: 0, BACKLOG_EXCEEDED: 0 };
 }
 
 /**
@@ -91,6 +99,8 @@ class SocketMetricsService {
   private backpressureDisconnectsTotal: number = 0;
   private backpressureDropsBySocket: Map<string, number> = new Map();
   private latencyWindow: LatencyWindow = new LatencyWindow();
+  private rateLimitViolations = emptyViolations();
+  private rateLimitExemptions: number = 0;
   private readonly startTime: Date = new Date();
 
   /**
@@ -120,28 +130,16 @@ class SocketMetricsService {
   }
 
   /**
-   * Record a dropped frame due to slow-consumer backpressure for a connection.
+   * Count one rate-limit violation: a refused subscription, a refused client
+   * message, or an event frame dropped for a backlogged connection.
    */
-  public recordBackpressureDrop(socketId: string): void {
-    this.backpressureDropsTotal += 1;
-    this.backpressureDropsBySocket.set(
-      socketId,
-      (this.backpressureDropsBySocket.get(socketId) ?? 0) + 1,
-    );
+  public recordRateLimitViolation(code: RateLimitViolationCode): void {
+    this.rateLimitViolations[code] += 1;
   }
 
-  /**
-   * Record a slow-consumer disconnect triggered by backpressure escalation.
-   */
-  public recordBackpressureDisconnect(_socketId: string): void {
-    this.backpressureDisconnectsTotal += 1;
-  }
-
-  /**
-   * Return the total number of backpressure drops recorded for a connection.
-   */
-  public getBackpressureDrops(socketId: string): number {
-    return this.backpressureDropsBySocket.get(socketId) ?? 0;
+  /** Count a connection granted a service-account rate-limit exemption. */
+  public recordRateLimitExemption(): void {
+    this.rateLimitExemptions += 1;
   }
 
   /**
@@ -167,6 +165,10 @@ class SocketMetricsService {
         rssMB: Math.round((memory.rss / 1024 / 1024) * 100) / 100,
         externalMB: Math.round((memory.external / 1024 / 1024) * 100) / 100,
       },
+      rateLimits: {
+        violations: { ...this.rateLimitViolations },
+        exemptionsGranted: this.rateLimitExemptions,
+      },
       timestamp: new Date().toISOString(),
     };
   }
@@ -183,6 +185,8 @@ class SocketMetricsService {
     this.backpressureDisconnectsTotal = 0;
     this.backpressureDropsBySocket.clear();
     this.latencyWindow.clear();
+    this.rateLimitViolations = emptyViolations();
+    this.rateLimitExemptions = 0;
     logger.info('[SocketMetrics] Metrics reset');
   }
 

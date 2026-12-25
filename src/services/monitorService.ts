@@ -5,7 +5,7 @@ import { stellarConfig } from '../config/stellar';
 import { sorobanService } from '../blockchain/soroban.service';
 import { IndexerStatus, IIndexerStatus } from '../models/IndexerStatus';
 import { IndexerAlert, IIndexerAlert } from '../models/IndexerAlert';
-import { indexerLagAlertService } from './indexerLagAlertService';
+import { indexerTelemetryService } from './indexerTelemetryService';
 
 // ─── DTOs ──────────────────────────────────────────────────────────────────────
 
@@ -123,6 +123,17 @@ export const checkIndexerLag = async (): Promise<IndexerLagCheckResult> => {
     alertLevel,
   };
 
+  // Live admin channel: one frame per check, from the DB checkpoint.
+  indexerTelemetryService.publishLag({
+    source: 'monitor',
+    network: status.network,
+    processedLedger: status.lastProcessedLedger,
+    networkLedger,
+    lagLedgers,
+    thresholdLedgers,
+    breached,
+  });
+
   if (!breached) {
     logger.debug(
       `[Monitor] Indexer lag OK — network=${status.network} lag=${lagLedgers} ` +
@@ -225,6 +236,11 @@ export const startIndexerLagMonitor = (): void => {
     checkIndexerLag().catch((err) => {
       const message = err instanceof Error ? err.message : 'Unknown error';
       logger.error(`[Monitor] Indexer lag check failed — error="${message}"`);
+      indexerTelemetryService.publishFailure({
+        kind: 'lag_check_failed',
+        network: stellarConfig.network,
+        message,
+      });
     });
   }, env.INDEXER_LAG_CHECK_INTERVAL_MS);
 
