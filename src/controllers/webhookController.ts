@@ -30,6 +30,7 @@ export const registerWebhook = async (
       url: req.body.url,
       events: req.body.events,
       allowBatch: req.body.allowBatch,
+      socketEnabled: req.body.socketEnabled,
       description: req.body.description,
     });
 

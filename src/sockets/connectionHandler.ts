@@ -3,6 +3,9 @@ import { Server as SocketIOServer } from 'socket.io';
 import { Server as HttpServer } from 'http';
 import env from '../config/env';
 import logger from '../config/logger';
+import { isWebhookSocketForMerchant } from './webhookSocketScope';
+import { presenceService } from './presenceService';
+import { encodeEvent } from './eventContracts';
 import { socketService } from './socket.service';
 import { registerSyncHandler } from './syncHandler';
 import { registerLocationHandler } from './locationHandler';
@@ -252,42 +255,10 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
       }
     });
 
-    // ── topic-based subscribe/unsubscribe (#402) ─────────────────────────────
-    socket.on(
-      'subscribe',
-      (payload: TopicSubscribePayload, ack?: (res: TopicSubscriptionAck) => void) => {
-        const result = topicSubscriptionManager.subscribe(socket.id, payload);
-        socket.emit('subscribe_ack', result);
-        if (typeof ack === 'function') {
-          ack(result);
-        }
-      },
-    );
-
-    socket.on(
-      'unsubscribe',
-      (payload: TopicSubscribePayload, ack?: (res: TopicSubscriptionAck) => void) => {
-        const result = topicSubscriptionManager.unsubscribe(socket.id, payload);
-        socket.emit('unsubscribe_ack', result);
-        if (typeof ack === 'function') {
-          ack(result);
-        }
-      },
-    );
-
-    // ── cursor-based event feed resume (#404) ────────────────────────────────
-    socket.on(
-      'feed:resume',
-      async (
-        payload: { cursor: string; limit?: number },
-        ack?: (res: ReplayFromCursorResult) => void,
-      ) => {
-        const result = await replayCursorForSocket(socket, payload?.cursor, payload?.limit);
-        if (typeof ack === 'function') {
-          ack(result);
-        }
-      },
-    );
+    socket.on('presence_subscribe', (userId: string) => {
+      if (typeof userId !== 'string' || !userId.trim()) return;
+      void socket.join(`presence:${userId.trim()}`);
+    });
 
     // ── room join tracking ───────────────────────────────────────────────────
     socket.on('join_room', async (room: string) => {
@@ -581,6 +552,9 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
   // Capture the live instance so server-side emitters (indexer, jobs) can
   // broadcast without holding a reference to the HTTP server.
   liveServer = io;
+  presenceService.setEmitter((userId, payload) => {
+    io.to(`presence:${userId}`).emit('presence_update', payload);
+  });
 
   eventFeedService.setEmitter({
     emitContractEvent: (frame) => {
@@ -641,9 +615,9 @@ export function emitEscrowLifecycle(
     );
     return;
   }
-  publishScoped(liveServer, deliveryId, 'delivery_status_updated', payload, {
-    audience: 'tenant',
-  });
+  liveServer
+    .to(`delivery:${deliveryId}`)
+    .emit('delivery_status_updated', encodeEvent('delivery_status_updated', payload));
 }
 
 /** Push a successful or failed handoff verification to the delivery's tenant. */
@@ -654,46 +628,36 @@ export function emitHandoffEvent(deliveryId: string, payload: HandoffEventPayloa
     );
     return;
   }
-  publishScoped(liveServer, deliveryId, 'handoff_event', payload, { audience: 'tenant' });
+  liveServer
+    .to(`delivery:${deliveryId}`)
+    .emit('handoff_event', encodeEvent('handoff_event', payload));
 }
 
-/**
- * Broadcast a validated, typed on-chain `contract_event` frame to the
- * scoped delivery room and global admin channel.
- */
-export function emitContractEvent(frame: ContractEventFrame): boolean {
+/** Emit an opted-in webhook event only to sockets authenticated as the merchant. */
+export function emitWebhookEvent(merchantId: string, payload: unknown): void {
   if (!liveServer) {
     logger.warn(
-      `[Socket] contract_event dropped for eventId=${frame.eventId} — Socket.IO server not initialised`,
+      `[Socket] webhook_event dropped for merchant=${merchantId} — Socket.IO server not initialised`,
     );
-    return false;
+    return;
   }
-  return emitContractEventToRooms(liveServer, frame);
+
+  liveServer.sockets.sockets.forEach((socket) => {
+    if (isWebhookSocketForMerchant(socket.data.userId, merchantId)) {
+      socket.emit('webhook_event', payload);
+    }
+  });
 }
 
-/**
- * Broadcast a batch of `contract_event` frames in ascending ledger order.
- */
-export function emitOrderedContractEvents(frames: readonly ContractEventFrame[]): number {
-  if (!liveServer) {
-    logger.warn('[Socket] contract_event batch dropped — Socket.IO server not initialised');
-    return 0;
-  }
-  return emitOrderedContractEventsToRooms(liveServer, frames);
-}
-
-/**
- * Broadcast a confirmation-count update (`contract_event_updated`) for a
- * previously emitted contract event.
- */
-export function emitContractEventUpdated(frame: ContractEventUpdatedFrame): boolean {
-  if (!liveServer) {
-    logger.warn(
-      `[Socket] contract_event_updated dropped for eventId=${frame.eventId} — Socket.IO server not initialised`,
-    );
-    return false;
-  }
-  return emitContractEventUpdateToRooms(liveServer, frame);
+export function emitOnChainEvent(
+  deliveryId: string,
+  family: 'escrow_lock' | 'escrow_release' | 'dispute' | 'reputation',
+  payload: Record<string, unknown>,
+): void {
+  if (!liveServer) return;
+  liveServer
+    .to(`delivery:${deliveryId}`)
+    .emit('onchain_event', encodeEvent('onchain_event', { family, ...payload }));
 }
 
 /**

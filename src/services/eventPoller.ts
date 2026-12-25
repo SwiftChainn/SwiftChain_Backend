@@ -58,8 +58,7 @@ import prometheusMetricsService from './prometheusMetricsService';
 import { defaultSorobanRpcClient } from './providers/adapters';
 import prometheusMetricsService from './prometheusMetricsService';
 import { contractAbiService } from './contractAbiService';
-import { indexerTelemetryService } from './indexerTelemetryService';
-import { prometheusMetricsService } from './prometheusMetricsService';
+import { presenceService } from '../sockets/presenceService';
 import { getEventPayloadSchema, validateSorobanEventPayload } from '../validators/eventSchemas';
 import type { EventFamily } from '../validators/eventSchemas';
 
@@ -991,6 +990,7 @@ export class EventPoller implements EventReplayer {
               payloadHash,
             },
           });
+          await presenceService.onOnChainEvent(target.entityId);
         }
 
         if (decodedPayload && eventType !== 'milestone') {

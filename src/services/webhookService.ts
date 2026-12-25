@@ -43,10 +43,7 @@ import AppError from '../utils/AppError';
 import env from '../config/env';
 import { isEnabled } from '../config/flags';
 import logger from '../config/logger';
-import type {
-  EscrowVerificationProof,
-  EscrowVerificationResponse,
-} from '../interfaces/escrowVerification';
+import { webhookSocketBridge } from './webhookSocketBridge';
 
 // ─── DTOs ──────────────────────────────────────────────────────────────────────
 
@@ -57,6 +54,7 @@ export interface RegisterWebhookInput {
   url: string;
   events: WebhookEvent[];
   allowBatch?: boolean;
+  socketEnabled?: boolean;
   description?: string;
 }
 
@@ -64,6 +62,7 @@ export interface UpdateWebhookInput {
   url?: string;
   events?: WebhookEvent[];
   allowBatch?: boolean;
+  socketEnabled?: boolean;
   isActive?: boolean;
   description?: string;
 }
@@ -157,6 +156,7 @@ export class WebhookService {
       secret,
       events: input.events,
       allowBatch: input.allowBatch ?? false,
+      socketEnabled: input.socketEnabled ?? false,
       description: input.description,
     });
 
@@ -238,6 +238,7 @@ export class WebhookService {
     if (input.url !== undefined) webhook.url = input.url;
     if (input.events !== undefined) webhook.events = input.events;
     if (input.allowBatch !== undefined) webhook.allowBatch = input.allowBatch;
+    if (input.socketEnabled !== undefined) webhook.socketEnabled = input.socketEnabled;
     if (input.isActive !== undefined) webhook.isActive = input.isActive;
     if (input.description !== undefined) webhook.description = input.description;
 
@@ -473,8 +474,10 @@ export class WebhookService {
       maxAttempts: env.WEBHOOK_MAX_RETRIES,
     });
 
-    if (!created) return;
-    await this.sendAttempt(attempt, webhook);
+    await Promise.all([
+      this.sendAttempt(attempt, webhook),
+      webhookSocketBridge.deliver(webhook, attempt, payload),
+    ]);
   }
 
   /**
@@ -513,6 +516,7 @@ export class WebhookService {
     }
 
     queue.items.push({ attempt, payload, event, delivery });
+    await webhookSocketBridge.deliver(webhook, attempt, payload);
 
     if (!queue.timer) {
       queue.timer = setTimeout(() => {

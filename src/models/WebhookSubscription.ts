@@ -39,6 +39,8 @@ export interface IWebhookSubscription extends Document {
   events: WebhookEvent[];
   /** Whether to batch multiple delivery events into a single delivery.batch request. */
   allowBatch: boolean;
+  /** Whether this subscription may receive events over the authenticated WebSocket bridge. */
+  socketEnabled: boolean;
   /** Toggle without deleting the registration. */
   isActive: boolean;
   description?: string;
@@ -63,6 +65,7 @@ const WebhookSubscriptionSchema = new Schema<IWebhookSubscription>(
       },
     },
     allowBatch: { type: Boolean, default: false },
+    socketEnabled: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
     description: { type: String, trim: true, maxlength: 500 },
   },
