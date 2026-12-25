@@ -71,7 +71,7 @@ function sign(version: 1 | 2, deliveryId: string, expiresAt: number, nonce: stri
 export function generateQrToken(
   deliveryId: string,
   now = Date.now(),
-  nonce = crypto.randomUUID(),
+  nonce: string = crypto.randomUUID(),
 ): string {
   const expiresAt = now + getQrTokenTtlSeconds() * 1000;
   const version = 2 as const;

@@ -34,12 +34,19 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
     return this.findOne({ contractId }, options);
   }
 
-  /** Look up by MongoDB id or Soroban contract id. */
+  /**
+   * Look up an escrow by ObjectId first, falling back to its Soroban contract
+   * id. Reconciliation callers may identify an escrow either way.
+   */
   async findByIdOrContractId(
     identifier: string,
     options?: ReadOptions<IEscrow>,
   ): Promise<IEscrow | null> {
-    if (this.isValidId(identifier)) return this.findById(identifier, options);
+    if (!identifier) return null;
+    if (this.isValidId(identifier)) {
+      const byId = await this.findById(identifier, options);
+      if (byId) return byId;
+    }
     return this.findByContractId(identifier, options);
   }
 
@@ -81,6 +88,43 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
       },
       { $set: set, $push: { transactions: transaction } },
     );
+  }
+
+
+  /**
+   * List escrows in the given statuses that carry a contract id, oldest
+   * `updatedAt` first so long-unchecked records are reconciled earliest.
+   */
+  async findActiveWithContractId(statuses: EscrowStatus[], limit?: number): Promise<IEscrow[]> {
+    const options: ReadOptions<IEscrow> = { sort: { updatedAt: 1 } };
+    if (typeof limit === 'number' && limit > 0) options.limit = limit;
+    return this.find(
+      {
+        status: { $in: statuses },
+        contractId: { $exists: true, $nin: [null, ''] },
+      },
+      options,
+    );
+  }
+
+  /**
+   * Apply a reconciliation repair only when the escrow is still in the
+   * expected status. Safe fields are idempotent (`amount`, ledger pointer);
+   * status is never part of the update, so a concurrent terminal transition
+   * cannot be downgraded or overwritten.
+   */
+  async repairReconciledFields(
+    id: string,
+    expectedStatus: EscrowStatus,
+    fields: { amount?: number; lastSyncedLedger?: number },
+  ): Promise<IEscrow | null> {
+    if (!this.isValidId(id)) return null;
+    const $set: Record<string, unknown> = {};
+    if (fields.amount !== undefined) $set.amount = fields.amount;
+    if (fields.lastSyncedLedger !== undefined) $set.lastSyncedLedger = fields.lastSyncedLedger;
+    if (Object.keys($set).length === 0) return null;
+
+    return this.updateOne({ _id: id, status: expectedStatus }, { $set }, { runValidators: true });
   }
 
   /** All escrows currently in a given lifecycle state. */
