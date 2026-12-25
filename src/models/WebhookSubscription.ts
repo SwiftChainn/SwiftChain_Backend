@@ -12,7 +12,7 @@
 
 import mongoose, { Schema, Document, Model, Types } from 'mongoose';
 
-/** Delivery lifecycle events a merchant can subscribe to. */
+/** Delivery and escrow lifecycle events a merchant can subscribe to. */
 export enum WebhookEvent {
   DELIVERY_PENDING = 'delivery.pending',
   DELIVERY_FUNDED = 'delivery.funded',
@@ -23,6 +23,9 @@ export enum WebhookEvent {
   HANDOFF_VERIFIED = 'handoff.verified',
   HANDOFF_FAILED = 'handoff.failed',
   DELIVERY_BATCH = 'delivery.batch',
+  ESCROW_VERIFIED = 'escrow.verified',
+  ESCROW_DRIFT_DETECTED = 'escrow.drift_detected',
+  ESCROW_PROOF_EXPIRED = 'escrow.proof_expired',
 }
 
 export interface IWebhookSubscription extends Document {
@@ -36,6 +39,8 @@ export interface IWebhookSubscription extends Document {
   events: WebhookEvent[];
   /** Whether to batch multiple delivery events into a single delivery.batch request. */
   allowBatch: boolean;
+  /** Whether this subscription may receive events over the authenticated WebSocket bridge. */
+  socketEnabled: boolean;
   /** Toggle without deleting the registration. */
   isActive: boolean;
   description?: string;
@@ -60,6 +65,7 @@ const WebhookSubscriptionSchema = new Schema<IWebhookSubscription>(
       },
     },
     allowBatch: { type: Boolean, default: false },
+    socketEnabled: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
     description: { type: String, trim: true, maxlength: 500 },
   },

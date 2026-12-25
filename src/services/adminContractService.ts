@@ -1,3 +1,4 @@
+import { measureContractCall } from './operationalMetrics';
 /**
  * adminContractService.ts
  *
@@ -45,6 +46,7 @@ import { sleep } from '../utils/rpcRetry';
 import type { ContractArgInput } from '../validators/adminContractValidator';
 import type { ISorobanRpcClient } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
+import { invocationLogService } from './invocationLogService';
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -138,16 +140,18 @@ export class AdminContractService {
   async init(input: InitContractInput): Promise<ContractOperationRecord> {
     const args: IContractArg[] = input.args.map(({ type, value }) => ({ type, value }));
 
-    return this.execute(
-      'init',
-      {
-        requestedBy: input.requestedBy,
-        contractId: input.contractId,
-        method: input.method,
-        args,
-      },
-      () => new Contract(input.contractId).call(input.method, ...input.args.map(toScVal)),
-      () => input.contractId,
+    return measureContractCall(input.contractId, input.method, () =>
+      this.execute(
+        'init',
+        {
+          requestedBy: input.requestedBy,
+          contractId: input.contractId,
+          method: input.method,
+          args,
+        },
+        () => new Contract(input.contractId).call(input.method, ...input.args.map(toScVal)),
+        () => input.contractId,
+      ),
     );
   }
 
@@ -181,6 +185,10 @@ export class AdminContractService {
         `network=${stellarConfig.network} source=${signer.publicKey()}`,
     );
 
+    const startedAt = Date.now();
+    const methodLabel = fields.method ?? operation;
+    const contractKey = fields.contractId ?? 'deployer';
+
     try {
       const transaction = await this.buildSigned(signer, buildOperation(signer.publicKey()));
       const confirmed = await this.submit(transaction);
@@ -191,6 +199,18 @@ export class AdminContractService {
           `tx=${confirmed.hash} ledger=${confirmed.ledger} contract=${contractId ?? 'n/a'}`,
       );
 
+      void invocationLogService
+        .recordInvocation({
+          method: methodLabel,
+          contractKey: contractId ?? contractKey,
+          txHash: confirmed.hash,
+          ledger: confirmed.ledger,
+          status: 'succeeded',
+          latencyMs: Date.now() - startedAt,
+          callerContext: fields.requestedBy,
+        })
+        .catch(() => {});
+
       return await this.update(record._id, {
         status: 'succeeded',
         transactionHash: confirmed.hash,
@@ -199,6 +219,18 @@ export class AdminContractService {
       });
     } catch (error) {
       const message = errorMessage(error);
+
+      void invocationLogService
+        .recordInvocation({
+          method: methodLabel,
+          contractKey,
+          txHash: error instanceof UnconfirmedTransactionError ? error.transactionHash : undefined,
+          status: 'failed',
+          latencyMs: Date.now() - startedAt,
+          callerContext: fields.requestedBy,
+          errorMessage: message,
+        })
+        .catch(() => {});
 
       if (error instanceof UnconfirmedTransactionError) {
         // The transaction may still land, so the record stays pending with its hash.

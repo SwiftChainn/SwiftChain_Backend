@@ -4,7 +4,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 /** Stellar network aliases the backend can point at. */
-export type StellarNetwork = 'mainnet' | 'testnet' | 'futurenet';
+export type StellarNetwork = 'mainnet' | 'testnet' | 'futurenet' | 'standalone';
 
 interface EnvConfig {
   NODE_ENV: string;
@@ -61,6 +61,9 @@ interface EnvConfig {
   SOROBAN_RPC_RETRY_MAX_MS: number;
   /** Fraction of jitter (0-1) applied to each RPC retry delay. Default: 0.2 */
   SOROBAN_RPC_RETRY_JITTER_RATIO: number;
+  RPC_CALL_TIMEOUT_MS: number;
+  INDEXER_CYCLE_BUDGET_MS: number;
+  RECON_DRIFT_THRESHOLD: number;
   /** Maximum attempts to retry a transaction that fails with tx_bad_seq. Default: 3 */
   STELLAR_BAD_SEQ_MAX_RETRIES: number;
 
@@ -100,8 +103,28 @@ interface EnvConfig {
   SOCKET_TOKEN_CHECK_INTERVAL_MS: number;
   /** Grace period (ms) granted after a socket token expires. Default: 30000 */
   SOCKET_TOKEN_GRACE_PERIOD_MS: number;
+  /** Coalescing window (ms) for repeated in-progress socket status frames. Default: 250 */
+  SOCKET_EVENT_COMPACTION_WINDOW_MS: number;
+  /** Default lifetime (s) for scoped socket subscription tokens. Default: 300 */
+  SOCKET_SUBSCRIPTION_TOKEN_DEFAULT_TTL_SECONDS: number;
+  /** Maximum lifetime (s) for scoped socket subscription tokens. Default: 3600 */
+  SOCKET_SUBSCRIPTION_TOKEN_MAX_TTL_SECONDS: number;
   /** Maximum location updates accepted in a single offline-sync batch. Default: 500 */
   SYNC_BATCH_SIZE_LIMIT: number;
+  /** Maximum delivery events returned in one reconnect-replay page. Default: 100 */
+  SOCKET_REPLAY_MAX_BATCH: number;
+  /** Age (ms) after which a replay cursor is rejected as stale. Default: 86400000 (24h) */
+  SOCKET_REPLAY_CURSOR_TTL_MS: number;
+  /** Maximum stream rooms (topics) one connection may join. Default: 50 */
+  SOCKET_MAX_TOPICS_PER_CONNECTION: number;
+  /** Sustained client→server messages per second per connection. Default: 20 */
+  SOCKET_MAX_MESSAGES_PER_SECOND: number;
+  /** Short burst of client→server messages allowed above the sustained rate. Default: 40 */
+  SOCKET_MESSAGE_BURST: number;
+  /** Outbound frames that may be pending to one connection before new frames are dropped. Default: 1000 */
+  SOCKET_MAX_BACKLOG: number;
+  /** User ids of whitelisted service accounts exempt from socket rate limits. Default: none */
+  SOCKET_RATE_LIMIT_EXEMPT_USER_IDS: string[];
 
   // ── Driver location ingestion ─────────────────────────────────
   /** TTL (s) of the Redis dedup key for a location update. Default: 60 */
@@ -122,6 +145,8 @@ interface EnvConfig {
   // ── ETA cache / routing ──────────────────────────────────────
   /** TTL (s) for cached ETA computations. Default: 600 */
   ETA_CACHE_TTL_SECONDS: number;
+  /** TTL (s) for cached verified escrow proof payloads. Default: 30 */
+  ESCROW_PROOF_CACHE_TTL_SECONDS: number;
   /** Geohash precision used to key the ETA cache. Default: 7 */
   ETA_GEOHASH_PRECISION: number;
   /** Google Maps Directions API key. Blank disables live routing. */
@@ -134,6 +159,8 @@ interface EnvConfig {
   SHUTDOWN_TIMEOUT_MS: number;
   /** Cron expression driving the escrow monitor job. Default: every 5 minutes */
   ESCROW_MONITOR_CRON: string;
+  /** Cron expression driving the contract-state reconciliation job. Default: every 5 minutes */
+  RECONCILIATION_CRON: string;
   /** Lock TTL (s) after which a still-locked escrow is flagged as expired. Default: 86400 (24h) */
   ESCROW_LOCK_TTL_SECONDS: number;
   /**
@@ -144,9 +171,14 @@ interface EnvConfig {
 
   // ── Stellar / Soroban network ─────────────────────────────────
   /** Target Stellar network. Default: testnet */
-  STELLAR_NETWORK: 'mainnet' | 'testnet' | 'futurenet';
+  STELLAR_NETWORK: StellarNetwork;
+  INDEXER_BATCH_LEDGERS: number;
+  INDEXER_MAX_PAYLOAD_BYTES: number;
   /** Soroban RPC endpoint. Blank resolves to the default URL for the network. */
   SOROBAN_RPC_URL: string;
+  SOROBAN_RPC_MAX_IN_FLIGHT: number[];
+  SOROBAN_RPC_QUEUE_DEPTH: number;
+  SOROBAN_RPC_QUEUE_TIMEOUT_MS: number;
   SOROBAN_RPC_URLS: string;
   SOROBAN_RPC_PRIMARY_URL: string;
   SOROBAN_RPC_QUARANTINE_MS: number;
@@ -154,6 +186,8 @@ interface EnvConfig {
   STELLAR_NETWORK_PASSPHRASE: string;
   /** Per-request HTTP timeout (ms) for Soroban RPC calls. Default: 10000 */
   SOROBAN_RPC_TIMEOUT_MS: number;
+  /** TTL (ms) for cached Soroban contract state entries. Default: 5000 */
+  SOROBAN_STATE_CACHE_TTL_MS: number;
   /** Optional at boot; endpoints that need it return 503. */
   SOROBAN_ESCROW_CONTRACT_ID?: string;
   SOROBAN_ESCROW_LOCK_FUNCTION: string;
@@ -162,20 +196,38 @@ interface EnvConfig {
   /** Escrow contract function invoked to refund funds. Default: refund_escrow */
   SOROBAN_ESCROW_REFUND_FUNCTION: string;
   STELLAR_BASE_FEE: number;
+  SOROBAN_FEE_MAX_STROOPS: number;
   /** Maximum initial Soroban fee estimate in stroops. Default: 1000000 */
   SOROBAN_FEE_MAX_STROOPS: number;
   /** TTL for cached Soroban contract state reads. Default: 5000; 0 disables cache. */
   SOROBAN_STATE_CACHE_TTL_MS: number;
   STELLAR_TRANSACTION_TIMEOUT_SECONDS: number;
+  /** Safety multiplier applied to Soroban fee estimates. Default: 2 */
   SOROBAN_FEE_SAFETY_MULTIPLIER: number;
+  /** Upper bound (stroops) for Soroban fee estimates. Default: 1000000 */
+  SOROBAN_FEE_MAX_STROOPS: number;
+  /** Per-operation fee multiplier for escrow locks. Default: 3 */
   SOROBAN_FEE_ESCROW_LOCK_MULTIPLIER: number;
+  /** Per-operation fee multiplier for contract calls. Default: 2 */
   SOROBAN_FEE_CONTRACT_CALL_MULTIPLIER: number;
+  /** Per-operation fee multiplier for contract reads. Default: 1 */
   SOROBAN_FEE_CONTRACT_READ_MULTIPLIER: number;
+  /** TTL (ms) for cached Soroban contract state reads; 0 disables. Default: 5000 */
+  SOROBAN_STATE_CACHE_TTL_MS: number;
+  /** Budget for the on-chain balance read during escrow verification. */
+  ESCROW_BALANCE_CHECK_TIMEOUT_MS: number;
+  STELLAR_TRANSACTION_TIMEOUT_SECONDS: number;
   /**
    * Secret seed (`S...`) of the account that signs admin contract deploy/init
    * transactions. Optional; those endpoints return 503 without it.
    */
   ADMIN_CONTRACT_DEPLOYER_SECRET?: string;
+  /**
+   * Ed25519 signing key for escrow status attestations (`S...` Stellar secret
+   * seed or 64-character hex seed). Optional; attestation endpoints return
+   * 503 when blank.
+   */
+  ESCROW_ATTESTATION_SECRET_KEY?: string;
 
   // ── Escrow indexer ────────────────────────────────────────────
   /** Contract id the escrow indexer watches. Blank disables indexer jobs. */
@@ -201,6 +253,15 @@ interface EnvConfig {
    * Range 0–0.5. Default: 0.2.
    */
   INDEXER_POLL_JITTER_RATIO: number;
+  INDEXER_POLL_JITTER_MS: number;
+  INDEXER_MAX_EMPTY_BACKOFF_MS: number;
+  INDEXER_EMPTY_BACKOFF_THRESHOLD: number;
+  EVENT_DEDUP_RETENTION_DAYS: number;
+  INDEXER_LAG_WARN_MS: number;
+  INDEXER_LAG_CRITICAL_MS: number;
+  INDEXER_LAG_PAGER_MS: number;
+  RPC_BENCHMARK_ITERATIONS: number;
+  RPC_BENCHMARK_MAX_P95_MS: number;
 
   // ── Logging ───────────────────────────────────────────────────
   /** Directory for rotating log files. Default: logs */
@@ -241,6 +302,9 @@ interface EnvConfig {
   WEBHOOK_RETRY_BATCH_SIZE: number;
   /** Flush window (ms) for grouping batched webhook deliveries. Default: 1000 */
   WEBHOOK_BATCH_FLUSH_WINDOW_MS: number;
+  WEBHOOK_SOCKET_RATE_LIMIT_WINDOW_MS: number;
+  WEBHOOK_SOCKET_RATE_LIMIT_MAX: number;
+  PRESENCE_ACTIVITY_CACHE_TTL_MS: number;
 
   // ── Indexer event retries ─────────────────────────────────────────
   /** Retry attempts allowed for a failed EventLog entry before it is escalated to the DLQ. Default: 5 */
@@ -271,19 +335,47 @@ interface EnvConfig {
   ONBOARDING_MAX_PROOF_ATTEMPTS: number;
 
   // ── Handoff QR security ────────────────────────────────────────────────────
+  /** Handoff QR token lifetime in seconds (1–86400). Default: 1800 (#380) */
   QR_TOKEN_TTL_SECONDS: number;
   QR_TOKEN_SECRET: string;
   QR_V1_ALLOWED: boolean;
 
   // ── Proof of delivery ──────────────────────────────────────────────────────
   PROOF_OF_DELIVERY_MAX_SIZE_MB: number;
+  /**
+   * HMAC secret for signing PoD payloads when no signing key is set.
+   * The built-in default is for local development only; production boot
+   * fails if it is still in place without a signing key.
+   */
   POD_ATTESTATION_SECRET: string;
+  /** HMAC secret used to sign dispute evidence attestations. Min 16 chars. */
+  DISPUTE_ATTESTATION_SECRET: string;
+  /**
+   * Stellar secret seed (`S...`) whose Ed25519 key signs PoD payloads.
+   * Preferred over the HMAC secret: third parties verify with the public
+   * key persisted on each proof, no shared secret needed. Optional.
+   */
+  POD_ATTESTATION_SIGNING_KEY?: string;
   POD_SHARE_TTL_SECONDS: number;
   POD_SHARE_MAX_LINKS_PER_DELIVERY: number;
+
+  // ── Recipient wallet receipt confirmation ──────────────────────────────────
+  /** Seconds a recipient-signed receipt timestamp remains valid. Default: 900 */
+  RECEIPT_SIGNATURE_TTL_SECONDS: number;
+  /** Future clock-skew tolerance (s) for recipient-signed timestamps. Default: 30 */
+  RECEIPT_SIGNATURE_MAX_FUTURE_SKEW_SECONDS: number;
+
+  // ── Evidence bundle attestation ────────────────────────────────────────────
+  /** Maximum proof items allowed in a single attestation bundle. Default: 50 */
+  BUNDLE_MAX_ITEMS: number;
 
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */
   ADMIN_DASHBOARD_CACHE_TTL_SECONDS: number;
+
+  // ── Escrow verification ──────────────────────────────────────────────────
+  /** TTL (s) for cached escrow on-chain verification proofs. Default: 60 */
+  ESCROW_VERIFICATION_CACHE_TTL_SECONDS: number;
 
   // ── Contract ABI / interface version negotiation ─────────────────
   /** Interval (ms) between periodic contract ABI version checks. Default: 300000 */
@@ -425,6 +517,9 @@ const envSchema = z.object({
   SOROBAN_RPC_RETRY_BASE_MS: z.coerce.number().int().min(50).default(250),
   SOROBAN_RPC_RETRY_MAX_MS: z.coerce.number().int().min(500).default(8000),
   SOROBAN_RPC_RETRY_JITTER_RATIO: z.coerce.number().min(0).max(1).default(0.2),
+  RPC_CALL_TIMEOUT_MS: numeric(z.coerce.number().int().min(100).default(10_000)),
+  INDEXER_CYCLE_BUDGET_MS: numeric(z.coerce.number().int().min(500).default(45_000)),
+  RECON_DRIFT_THRESHOLD: numeric(z.coerce.number().min(0).default(0)),
   STELLAR_BAD_SEQ_MAX_RETRIES: z.coerce.number().int().min(1).max(10).default(3),
 
   // ── Push notifications (Firebase Cloud Messaging) ───────────────────────────
@@ -450,7 +545,41 @@ const envSchema = z.object({
   SOCKET_MESSAGE_MAX_RETRIES: z.coerce.number().int().min(0).max(20).default(5),
   SOCKET_TOKEN_CHECK_INTERVAL_MS: z.coerce.number().int().min(1000).default(60000),
   SOCKET_TOKEN_GRACE_PERIOD_MS: z.coerce.number().int().min(0).default(30000),
+  SOCKET_EVENT_COMPACTION_WINDOW_MS: z.coerce.number().int().min(1).max(60000).default(250),
+  SOCKET_SUBSCRIPTION_TOKEN_DEFAULT_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(30)
+    .default(300),
+  SOCKET_SUBSCRIPTION_TOKEN_MAX_TTL_SECONDS: z.coerce.number().int().min(30).default(3600),
   SYNC_BATCH_SIZE_LIMIT: z.coerce.number().int().min(1).max(10000).default(500),
+  SOCKET_REPLAY_MAX_BATCH: numeric(z.coerce.number().int().min(1).max(1000).default(100)),
+  SOCKET_REPLAY_CURSOR_TTL_MS: numeric(
+    z.coerce
+      .number()
+      .int()
+      .min(1000)
+      .default(24 * 60 * 60 * 1000),
+  ),
+  SOCKET_MAX_TOPICS_PER_CONNECTION: numeric(z.coerce.number().int().min(1).max(1000).default(50)),
+  SOCKET_MAX_MESSAGES_PER_SECOND: numeric(z.coerce.number().int().min(1).max(1000).default(20)),
+  SOCKET_MESSAGE_BURST: numeric(z.coerce.number().int().min(1).max(10000).default(40)),
+  SOCKET_MAX_BACKLOG: numeric(z.coerce.number().int().min(1).max(100000).default(1000)),
+  SOCKET_RATE_LIMIT_EXEMPT_USER_IDS: z
+    .preprocess(blankToUndefined, z.string().default(''))
+    .transform((value) =>
+      value
+        .split(',')
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0),
+    )
+    .pipe(
+      z.array(
+        z
+          .string()
+          .regex(/^[a-f0-9]{24}$/i, 'must be a comma-separated list of 24-character ObjectIds'),
+      ),
+    ),
 
   // ── Driver location ingestion ─────────────────────────────────
   LOCATION_DEDUP_TTL_SECONDS: z.coerce.number().int().min(1).default(60),
@@ -463,6 +592,7 @@ const envSchema = z.object({
 
   // ── ETA cache / routing ──────────────────────────────────────
   ETA_CACHE_TTL_SECONDS: numeric(z.coerce.number().int().min(1).default(600)),
+  ESCROW_PROOF_CACHE_TTL_SECONDS: numeric(z.coerce.number().int().min(1).max(86400).default(30)),
   ETA_GEOHASH_PRECISION: numeric(z.coerce.number().int().min(1).max(12).default(7)),
   GOOGLE_MAPS_API_KEY: z.string().default(''),
   OPENWEATHER_API_KEY: z.string().default(''),
@@ -470,35 +600,58 @@ const envSchema = z.object({
   // ── Lifecycle / jobs ──────────────────────────────────────────
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1000).default(30000),
   ESCROW_MONITOR_CRON: z.string().trim().min(1).default('*/5 * * * *'),
+  RECONCILIATION_CRON: z.string().trim().min(1).default('*/5 * * * *'),
   ESCROW_LOCK_TTL_SECONDS: z.coerce.number().int().min(1).default(86400),
   ESCROW_FUNDING_WINDOW_SECONDS: z.coerce.number().int().min(1).default(86400),
 
   // ── Stellar / Soroban network ─────────────────────────────────
+  INDEXER_BATCH_LEDGERS: z.coerce.number().int().min(1).max(10000).default(1000),
+  INDEXER_MAX_PAYLOAD_BYTES: z.coerce.number().int().min(64).max(1048576).default(65536),
   STELLAR_NETWORK: z
     .string()
     .trim()
     .toLowerCase()
-    .pipe(z.enum(['mainnet', 'testnet', 'futurenet']))
+    .pipe(z.enum(['mainnet', 'testnet', 'futurenet', 'standalone']))
     .default('testnet'),
   SOROBAN_RPC_URL: z.string().trim().default(''),
+  SOROBAN_RPC_MAX_IN_FLIGHT: z
+    .string()
+    .default('8')
+    .transform((value) => value.split(',').map(Number))
+    .pipe(z.array(z.number().int().min(1).max(10000))),
+  SOROBAN_RPC_QUEUE_DEPTH: z.coerce.number().int().min(0).max(10000).default(64),
+  SOROBAN_RPC_QUEUE_TIMEOUT_MS: z.coerce.number().int().min(1).max(300000).default(2000),
   SOROBAN_RPC_URLS: z.string().trim().default(''),
   SOROBAN_RPC_PRIMARY_URL: z.string().trim().default(''),
   SOROBAN_RPC_QUARANTINE_MS: z.coerce.number().int().min(100).max(300_000).default(30_000),
+  ESCROW_BALANCE_CHECK_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(2_000),
   STELLAR_NETWORK_PASSPHRASE: z.string().trim().default(''),
   SOROBAN_RPC_TIMEOUT_MS: z.coerce.number().int().min(1000).default(10000),
+  SOROBAN_STATE_CACHE_TTL_MS: z.coerce.number().int().min(0).max(300_000).default(5000),
   SOROBAN_ESCROW_CONTRACT_ID: z.string().trim().default(''),
   SOROBAN_ESCROW_LOCK_FUNCTION: z.string().trim().min(1).default('lock_escrow'),
   SOROBAN_ESCROW_RELEASE_FUNCTION: z.string().trim().min(1).default('release_escrow'),
   SOROBAN_ESCROW_REFUND_FUNCTION: z.string().trim().min(1).default('refund_escrow'),
   STELLAR_BASE_FEE: numeric(z.coerce.number().int().min(1).default(100)),
-  SOROBAN_FEE_MAX_STROOPS: numeric(z.coerce.number().int().min(1).default(1_000_000)),
-  SOROBAN_STATE_CACHE_TTL_MS: numeric(z.coerce.number().int().min(0).default(5_000)),
+  SOROBAN_FEE_MAX_STROOPS: numeric(
+    z.coerce.number().int().min(1).max(100_000_000).default(1_000_000),
+  ),
+  SOROBAN_STATE_CACHE_TTL_MS: numeric(
+    z.coerce.number().int().min(0).max(300_000).default(5_000),
+  ),
   STELLAR_TRANSACTION_TIMEOUT_SECONDS: numeric(z.coerce.number().int().min(1).default(300)),
-  SOROBAN_FEE_SAFETY_MULTIPLIER: numeric(z.coerce.number().min(1).default(2)),
-  SOROBAN_FEE_ESCROW_LOCK_MULTIPLIER: numeric(z.coerce.number().min(1).default(3)),
-  SOROBAN_FEE_CONTRACT_CALL_MULTIPLIER: numeric(z.coerce.number().min(1).default(2)),
-  SOROBAN_FEE_CONTRACT_READ_MULTIPLIER: numeric(z.coerce.number().min(1).default(1)),
+  SOROBAN_FEE_SAFETY_MULTIPLIER: numeric(z.coerce.number().finite().min(1).max(10).default(2)),
+  SOROBAN_FEE_ESCROW_LOCK_MULTIPLIER: numeric(
+    z.coerce.number().finite().min(1).max(20).default(3),
+  ),
+  SOROBAN_FEE_CONTRACT_CALL_MULTIPLIER: numeric(
+    z.coerce.number().finite().min(1).max(20).default(2),
+  ),
+  SOROBAN_FEE_CONTRACT_READ_MULTIPLIER: numeric(
+    z.coerce.number().finite().min(1).max(20).default(1),
+  ),
   ADMIN_CONTRACT_DEPLOYER_SECRET: z.preprocess(blankToUndefined, z.string().trim().optional()),
+  ESCROW_ATTESTATION_SECRET_KEY: z.preprocess(blankToUndefined, z.string().trim().optional()),
 
   // ── Escrow indexer ─────────────────────────────────────────────────────────
   ESCROW_CONTRACT_ID: z.string().trim().default(''),
@@ -510,6 +663,15 @@ const envSchema = z.object({
   ESCROW_FUNDED_EVENT_TOPIC: z.string().trim().min(1).default('escrow_funded'),
   INDEXER_POLL_INTERVAL_MS: numeric(z.coerce.number().int().min(1000).max(300000).default(10000)),
   INDEXER_POLL_JITTER_RATIO: numeric(z.coerce.number().min(0).max(0.5).default(0.2)),
+  INDEXER_POLL_JITTER_MS: numeric(z.coerce.number().int().min(0).default(2000)),
+  INDEXER_MAX_EMPTY_BACKOFF_MS: numeric(z.coerce.number().int().min(1000).default(120000)),
+  INDEXER_EMPTY_BACKOFF_THRESHOLD: numeric(z.coerce.number().int().min(1).default(3)),
+  EVENT_DEDUP_RETENTION_DAYS: numeric(z.coerce.number().int().min(1).default(90)),
+  INDEXER_LAG_WARN_MS: numeric(z.coerce.number().int().min(0).default(60000)),
+  INDEXER_LAG_CRITICAL_MS: numeric(z.coerce.number().int().min(0).default(300000)),
+  INDEXER_LAG_PAGER_MS: numeric(z.coerce.number().int().min(0).default(900000)),
+  RPC_BENCHMARK_ITERATIONS: numeric(z.coerce.number().int().min(1).default(25)),
+  RPC_BENCHMARK_MAX_P95_MS: numeric(z.coerce.number().int().min(1).default(1000)),
 
   // ── Logging ───────────────────────────────────────────────────
   LOG_DIR: z.string().trim().min(1).default('logs'),
@@ -539,6 +701,9 @@ const envSchema = z.object({
   WEBHOOK_RETRY_CRON: z.string().trim().min(1).default('* * * * *'),
   WEBHOOK_RETRY_BATCH_SIZE: z.coerce.number().int().min(1).max(500).default(50),
   WEBHOOK_BATCH_FLUSH_WINDOW_MS: z.coerce.number().int().min(50).default(1000),
+  WEBHOOK_SOCKET_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(60000),
+  WEBHOOK_SOCKET_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(60),
+  PRESENCE_ACTIVITY_CACHE_TTL_MS: z.coerce.number().int().min(100).default(10000),
 
   // ── Indexer event retries ─────────────────────────────────────────
   EVENTLOG_RETRY_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
@@ -572,12 +737,35 @@ const envSchema = z.object({
   // ── Proof of delivery ──────────────────────────────────────────────────────
   PROOF_OF_DELIVERY_MAX_SIZE_MB: numeric(z.coerce.number().int().min(1).default(8)),
   POD_ATTESTATION_SECRET: z.string().trim().min(16).default('change_me_in_prod_change_me'),
+  DISPUTE_ATTESTATION_SECRET: z.string().trim().min(16).default('change_me_in_prod_change_me'),
+  POD_ATTESTATION_SIGNING_KEY: z.preprocess(
+    blankToUndefined,
+    z
+      .string()
+      .trim()
+      .regex(/^S[A-Z2-7]{55}$/, 'must be a Stellar secret seed (S...)')
+      .optional(),
+  ),
   POD_SHARE_TTL_SECONDS: numeric(z.coerce.number().int().min(60).max(86400).default(3600)),
   POD_SHARE_MAX_LINKS_PER_DELIVERY: numeric(z.coerce.number().int().min(1).max(100).default(5)),
+
+  // ── Recipient wallet receipt confirmation ──────────────────────────────────
+  RECEIPT_SIGNATURE_TTL_SECONDS: numeric(z.coerce.number().int().min(60).max(86400).default(900)),
+  RECEIPT_SIGNATURE_MAX_FUTURE_SKEW_SECONDS: numeric(
+    z.coerce.number().int().min(0).max(300).default(30),
+  ),
+
+  // ── Evidence bundle attestation ────────────────────────────────────────────
+  BUNDLE_MAX_ITEMS: numeric(z.coerce.number().int().min(1).max(500).default(50)),
 
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */
   ADMIN_DASHBOARD_CACHE_TTL_SECONDS: numeric(z.coerce.number().int().min(1).max(86400).default(60)),
+
+  // ── Escrow verification ──────────────────────────────────────────────────
+  ESCROW_VERIFICATION_CACHE_TTL_SECONDS: numeric(
+    z.coerce.number().int().min(1).max(86400).default(60),
+  ),
 
   // ── Contract ABI / interface version negotiation ─────────────────
   CONTRACT_ABI_CHECK_INTERVAL_MS: numeric(z.coerce.number().int().min(1000).default(300000)),
@@ -623,6 +811,12 @@ if (env.DRIVER_PROXIMITY_DEFAULT_RADIUS_M > env.DRIVER_PROXIMITY_MAX_RADIUS_M) {
   process.exit(1);
 }
 
+if (env.SOCKET_MESSAGE_BURST < env.SOCKET_MAX_MESSAGES_PER_SECOND) {
+  // eslint-disable-next-line no-console
+  console.error('❌ SOCKET_MESSAGE_BURST cannot be lower than SOCKET_MAX_MESSAGES_PER_SECOND');
+  process.exit(1);
+}
+
 if (env.SOROBAN_RPC_RETRY_BASE_MS > env.SOROBAN_RPC_RETRY_MAX_MS) {
   console.error('❌ SOROBAN_RPC_RETRY_BASE_MS cannot exceed SOROBAN_RPC_RETRY_MAX_MS');
   process.exit(1);
@@ -635,6 +829,19 @@ if (env.WEBHOOK_RETRY_BASE_MS > env.WEBHOOK_RETRY_MAX_MS) {
 
 if (env.EVENTLOG_RETRY_BASE_MS > env.EVENTLOG_RETRY_MAX_MS) {
   console.error('❌ EVENTLOG_RETRY_BASE_MS cannot exceed EVENTLOG_RETRY_MAX_MS');
+  process.exit(1);
+}
+
+if (
+  env.NODE_ENV === 'production' &&
+  !env.POD_ATTESTATION_SIGNING_KEY &&
+  env.POD_ATTESTATION_SECRET === 'change_me_in_prod_change_me'
+) {
+  // eslint-disable-next-line no-console
+  console.error(
+    '❌ POD_ATTESTATION_SIGNING_KEY or a non-default POD_ATTESTATION_SECRET ' +
+      'is required in production to sign proof-of-delivery payloads',
+  );
   process.exit(1);
 }
 

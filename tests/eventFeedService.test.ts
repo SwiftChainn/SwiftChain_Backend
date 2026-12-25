@@ -1,132 +1,195 @@
-import { EventFeedService, buildStableEventId } from '../src/services/eventFeedService';
-import {
-  ContractEventFrame,
-  ContractEventUpdatedFrame,
-  SOCKET_EVENT_CONTRACT_VERSION,
-} from '../src/sockets/eventContracts';
+import { EventFeedService, EventFeedFrame, FeedEventFrame } from '../src/services/eventFeedService';
 
-jest.mock('../src/config/logger', () => ({
-  info: jest.fn(),
-  warn: jest.fn(),
-  error: jest.fn(),
-  debug: jest.fn(),
-}));
+describe('EventFeedService (#417 & #418)', () => {
+  it('delivers paginated versioned snapshot then live events with no gap or duplicate', async () => {
+    const pages: Record<number, { entities: FeedEventFrame[]; hasMore: boolean }> = {
+      0: {
+        entities: [
+          {
+            id: 'evt-1',
+            topic: 'delivery',
+            ledgerSequence: 100,
+            payload: { step: 1 },
+            occurredAt: '2026-01-01T00:00:00.000Z',
+          },
+          {
+            id: 'evt-2',
+            topic: 'delivery',
+            ledgerSequence: 101,
+            payload: { step: 2 },
+            occurredAt: '2026-01-01T00:00:01.000Z',
+          },
+        ],
+        hasMore: true,
+      },
+      1: {
+        entities: [
+          {
+            id: 'evt-3',
+            topic: 'delivery',
+            ledgerSequence: 102,
+            payload: { step: 3 },
+            occurredAt: '2026-01-01T00:00:02.000Z',
+          },
+        ],
+        hasMore: false,
+      },
+    };
 
-describe('EventFeedService Confirmation Metadata (Issue #399)', () => {
-  let emittedEvents: ContractEventFrame[];
-  let emittedUpdates: ContractEventUpdatedFrame[];
-  let feed: EventFeedService;
+    const persisted: Array<{ clientId: string; topic: string; ledger: number; id: string }> = [];
 
-  beforeEach(() => {
-    emittedEvents = [];
-    emittedUpdates = [];
-    feed = new EventFeedService({
-      requiredConfirmations: 3,
-      emitter: {
-        emitContractEvent: (frame) => emittedEvents.push(frame),
-        emitContractEventUpdated: (frame) => emittedUpdates.push(frame),
+    const service: EventFeedService = new EventFeedService({
+      snapshotLoader: {
+        async loadPage(_topic, page) {
+          // Simulate a duplicate (at watermark 102) and a newer live event (103) arriving mid-snapshot
+          if (page === 1) {
+            await service.publish({
+              id: 'evt-3',
+              topic: 'delivery',
+              ledgerSequence: 102,
+              payload: { step: 3 },
+              occurredAt: '2026-01-01T00:00:02.000Z',
+            });
+            await service.publish({
+              id: 'evt-4',
+              topic: 'delivery',
+              ledgerSequence: 103,
+              payload: { step: 4 },
+              occurredAt: '2026-01-01T00:00:03.000Z',
+            });
+          }
+          return pages[page];
+        },
+      },
+      cursorPersister: {
+        async saveCursor(clientId, topic, watermark) {
+          persisted.push({
+            clientId,
+            topic,
+            ledger: watermark.ledgerSequence,
+            id: watermark.eventId,
+          });
+        },
       },
     });
-  });
 
-  it('emits initial pending frame and transitions to confirmed as ledgers advance', () => {
-    const published = feed.publishEvent({
-      family: 'escrow',
-      eventName: 'escrow_funded',
-      deliveryId: 'delivery-1',
-      proof: { ledger: 100, txHash: 'tx-100', contractId: 'C1' },
-      payload: { deliveryId: 'delivery-1', amount: 50, asset: 'XLM' },
-    });
-
-    expect(published).not.toBeNull();
-    expect(emittedEvents).toHaveLength(1);
-    expect(emittedEvents[0].version).toBe(SOCKET_EVENT_CONTRACT_VERSION);
-    expect(emittedEvents[0].confirmation).toEqual({
-      confirmations: 1,
-      requiredConfirmations: 3,
-      verdict: 'pending',
-    });
-
-    // Advance by 1 ledger -> confirmations = 2 (still pending)
-    const step1 = feed.advanceLedger(101);
-    expect(step1).toHaveLength(1);
-    expect(step1[0].confirmation).toEqual({
-      confirmations: 2,
-      requiredConfirmations: 3,
-      verdict: 'pending',
-    });
-
-    // Advance by 1 more ledger -> confirmations = 3 (confirmed)
-    const step2 = feed.advanceLedger(102);
-    expect(step2).toHaveLength(1);
-    expect(step2[0].confirmation).toEqual({
-      confirmations: 3,
-      requiredConfirmations: 3,
-      verdict: 'confirmed',
-    });
-    expect(emittedUpdates).toHaveLength(2);
-    expect(emittedUpdates[0].eventId).toBe(published!.eventId);
-    expect(emittedUpdates[1].eventId).toBe(published!.eventId);
-
-    // Subsequent ledger advances must not re-emit already-confirmed events
-    const step3 = feed.advanceLedger(105);
-    expect(step3).toHaveLength(0);
-    expect(emittedUpdates).toHaveLength(2);
-  });
-
-  it('deduplicates repeated publishEvent calls using stable eventId', () => {
-    const proof = { ledger: 200, txHash: 'tx-200', contractId: 'C1' };
-    const expectedId = buildStableEventId('escrow_funded', proof);
-
-    const first = feed.publishEvent({
-      family: 'escrow',
-      eventName: 'escrow_funded',
-      deliveryId: 'delivery-2',
-      proof,
-      payload: { deliveryId: 'delivery-2', amount: 25, asset: 'USDC' },
-    });
-
-    const duplicate = feed.publishEvent({
-      family: 'escrow',
-      eventName: 'escrow_funded',
-      deliveryId: 'delivery-2',
-      proof,
-      payload: { deliveryId: 'delivery-2', amount: 25, asset: 'USDC' },
-    });
-
-    expect(first?.eventId).toBe(expectedId);
-    expect(duplicate).toBeNull();
-    expect(emittedEvents).toHaveLength(1);
-  });
-
-  it('preserves ascending ledger order for batches and confirmation updates', () => {
-    feed.publishBatch([
-      {
-        family: 'delivery',
-        eventName: 'delivery_status_updated',
-        deliveryId: 'delivery-3',
-        proof: { ledger: 302, txHash: 'tx-302' },
-        payload: { delivery_id: 'delivery-3', status: 'completed' },
+    const received: EventFeedFrame[] = [];
+    await service.subscribe('client-1', {
+      topics: ['delivery'],
+      pageSize: 2,
+      sender: (frame) => {
+        received.push(frame);
       },
-      {
-        family: 'escrow',
-        eventName: 'escrow_funded',
-        deliveryId: 'delivery-3',
-        proof: { ledger: 300, txHash: 'tx-300' },
-        payload: { deliveryId: 'delivery-3', amount: 75, asset: 'XLM' },
-      },
-      {
-        family: 'delivery',
-        eventName: 'delivery_created',
-        deliveryId: 'delivery-3',
-        proof: { ledger: 301, txHash: 'tx-301' },
-        payload: { delivery_id: 'delivery-3', contract_id: 'C1' },
-      },
+    });
+
+    expect(received).toHaveLength(3);
+    expect(received[0]).toMatchObject({ type: 'snapshot', version: 1, page: 0, hasMore: true });
+    expect(received[1]).toMatchObject({ type: 'snapshot', version: 1, page: 1, hasMore: false });
+    expect(received[2]).toMatchObject({
+      type: 'live',
+      topic: 'delivery',
+      event: { id: 'evt-4', ledgerSequence: 103 },
+    });
+
+    const drainResult = await service.drain({ timeoutMs: 200 });
+    expect(drainResult.persistedCursors).toBe(1);
+    expect(persisted).toEqual([
+      { clientId: 'client-1', topic: 'delivery', ledger: 103, id: 'evt-4' },
     ]);
+  });
 
-    expect(emittedEvents.map((e) => e.proof.ledger)).toEqual([300, 301, 302]);
+  it('retries failed snapshot delivery and succeeds on subsequent attempt', async () => {
+    const service = new EventFeedService({
+      snapshotLoader: {
+        async loadPage() {
+          return {
+            entities: [
+              {
+                id: 'evt-1',
+                topic: 'escrow',
+                ledgerSequence: 50,
+                payload: {},
+                occurredAt: '2026-01-01T00:00:00.000Z',
+              },
+            ],
+            hasMore: false,
+          };
+        },
+      },
+    });
 
-    const updates = feed.advanceLedger(303);
-    expect(updates.map((u) => u.proof.ledger)).toEqual([300, 301, 302]);
+    let attempts = 0;
+    const received: EventFeedFrame[] = [];
+    await service.subscribe('client-retry', {
+      topics: ['escrow'],
+      retryAttempts: 3,
+      retryDelayMs: 1,
+      sender: (frame) => {
+        attempts += 1;
+        if (attempts < 2) {
+          throw new Error('transient send failure');
+        }
+        received.push(frame);
+      },
+    });
+
+    expect(attempts).toBe(2);
+    expect(received).toHaveLength(1);
+  });
+
+  it('drains in-flight frames on shutdown and logs dropped tail if timeout expires', async () => {
+    const persisted: Array<{ clientId: string; topic: string; ledger: number }> = [];
+    const service = new EventFeedService({
+      snapshotLoader: {
+        async loadPage() {
+          return { entities: [], hasMore: false };
+        },
+      },
+      cursorPersister: {
+        async saveCursor(clientId, topic, watermark) {
+          persisted.push({ clientId, topic, ledger: watermark.ledgerSequence });
+        },
+      },
+    });
+
+    let unblock!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      unblock = resolve;
+    });
+    let blocked = true;
+    const delivered: string[] = [];
+
+    await service.subscribe('client-drain', {
+      topics: ['delivery'],
+      sender: async (frame) => {
+        if (frame.type === 'live') {
+          if (blocked) {
+            await gate;
+          }
+          delivered.push(frame.event.id);
+        }
+      },
+    });
+
+    const p1 = service.publish({
+      id: 'evt-10',
+      topic: 'delivery',
+      ledgerSequence: 200,
+      payload: {},
+      occurredAt: '2026-01-01T00:00:00.000Z',
+    });
+
+    // Unblock during drain so buffered frame flushes cleanly
+    setTimeout(() => {
+      blocked = false;
+      unblock();
+    }, 10);
+
+    await p1;
+    const result = await service.drain({ timeoutMs: 200 });
+    expect(service.isDraining()).toBe(true);
+    expect(result.droppedFrames).toBe(0);
+    expect(result.persistedCursors).toBe(1);
+    expect(persisted).toEqual([{ clientId: 'client-drain', topic: 'delivery', ledger: 200 }]);
   });
 });

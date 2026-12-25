@@ -1,3 +1,4 @@
+import { measureContractCall } from './operationalMetrics';
 /**
  * escrowTransactionBuilder.ts
  *
@@ -190,7 +191,9 @@ export class EscrowTransactionBuilder {
       .setTimeout(stellarConfig.transactionTimeoutSeconds)
       .build();
 
-    const prepared = await this.rpc.prepare(transaction);
+    const prepared = await measureContractCall(contractId, contractFunction, () =>
+      this.rpc.prepare(transaction),
+    );
     if (input.signer) prepared.sign(input.signer);
 
     return {

@@ -1,3 +1,4 @@
+import { operationalMetrics } from './operationalMetrics';
 import mongoose from 'mongoose';
 import { redisClient } from '../config/redis';
 import { getAllCircuitBreakerStatuses } from '../utils/circuitBreaker';
@@ -135,6 +136,9 @@ const readMongoPoolSnapshot = (): MongoPoolSnapshot => {
  */
 class PrometheusMetricsService {
   private readonly requestCounters = new Map<string, number>();
+
+  /** Escrow balance mismatches detected against the contract, by asset (#349). */
+  private readonly escrowBalanceMismatches = new Map<string, number>();
   private readonly requestHistograms = new Map<string, HistogramSnapshot>();
   private readonly indexerEventsProcessed = new Map<string, number>();
   private readonly indexerEventsFailed = new Map<string, number>();
@@ -150,6 +154,23 @@ class PrometheusMetricsService {
     bucketCounts: TOKEN_LIFETIME_BUCKETS_SECONDS.map(() => 0),
   };
   private qrV1LegacyUsedTotal = 0;
+  private indexerLagAlertLevel = 0;
+  private indexerEffectiveIntervalMs = 0;
+  private indexerEmptyRuns = 0;
+  private dedupPrunedTotal = 0;
+
+  public recordIndexerLagAlertLevel(level: 'normal' | 'warning' | 'critical' | 'pager'): void {
+    this.indexerLagAlertLevel = ({ normal: 0, warning: 1, critical: 2, pager: 3 })[level];
+  }
+
+  public recordIndexerPollState(intervalMs: number, emptyRuns: number): void {
+    this.indexerEffectiveIntervalMs = intervalMs;
+    this.indexerEmptyRuns = emptyRuns;
+  }
+
+  public recordDedupPruned(count: number): void {
+    this.dedupPrunedTotal += Math.max(0, count);
+  }
 
   public recordHandoffVerification(
     outcome: ProofVerificationOutcome,
@@ -293,6 +314,22 @@ class PrometheusMetricsService {
     this.indexerIngestionErrorsTotal += 1;
   }
 
+  /**
+   * Count an escrow whose locked amount disagreed with the contract balance.
+   *
+   * Only genuine mismatches are counted — an unreadable contract is an
+   * operational failure, not a discrepancy, and must not inflate this series.
+   */
+  public recordEscrowBalanceMismatch(assetCode: string): void {
+    const label = safeMetricLabel(assetCode);
+    this.escrowBalanceMismatches.set(label, (this.escrowBalanceMismatches.get(label) ?? 0) + 1);
+  }
+
+  /** Current mismatch counts by asset. Intended for tests and diagnostics. */
+  public getEscrowBalanceMismatches(): Record<string, number> {
+    return Object.fromEntries(this.escrowBalanceMismatches);
+  }
+
   public recordIndexerLedgerProgress(lastProcessedLedger: number, networkLedger?: number): void {
     if (Number.isFinite(lastProcessedLedger) && lastProcessedLedger >= 0) {
       this.indexerLastProcessedLedger = Math.max(
@@ -383,6 +420,16 @@ class PrometheusMetricsService {
         name + ' ' + (Number.isFinite(value) ? value : 0),
       );
     };
+
+    lines.push(
+      '# HELP swiftchain_escrow_balance_mismatch_total Escrow locked amounts disagreeing with the contract balance.',
+      '# TYPE swiftchain_escrow_balance_mismatch_total counter',
+    );
+    for (const [asset, value] of this.escrowBalanceMismatches) {
+      lines.push(
+        'swiftchain_escrow_balance_mismatch_total' + labelsToString({ asset }) + ' ' + value,
+      );
+    }
 
     lines.push(
       '# HELP swiftchain_http_requests_total Total HTTP requests served by route.',
@@ -605,46 +652,7 @@ class PrometheusMetricsService {
       socketMetrics.messageLatencyMs.p99,
     );
 
-    lines.push(
-      '# HELP handoff_verifications_total Total handoff proof verification attempts by outcome.',
-      '# TYPE handoff_verifications_total counter',
-    );
-    for (const outcome of PROOF_VERIFICATION_OUTCOMES) {
-      lines.push(
-        'handoff_verifications_total' +
-          labelsToString({ outcome }) +
-          ' ' +
-          (this.handoffVerificationsTotal.get(outcome) ?? 0),
-      );
-    }
-
-    lines.push(
-      '# HELP handoff_token_lifetime_seconds Lifetime of handoff QR tokens at verification time in seconds.',
-      '# TYPE handoff_token_lifetime_seconds histogram',
-    );
-    TOKEN_LIFETIME_BUCKETS_SECONDS.forEach((boundary, index) => {
-      lines.push(
-        'handoff_token_lifetime_seconds_bucket' +
-          labelsToString({ le: boundary }) +
-          ' ' +
-          this.handoffTokenLifetimeHistogram.bucketCounts[index],
-      );
-    });
-    lines.push(
-      'handoff_token_lifetime_seconds_bucket' +
-        labelsToString({ le: '+Inf' }) +
-        ' ' +
-        this.handoffTokenLifetimeHistogram.count,
-      'handoff_token_lifetime_seconds_sum ' + this.handoffTokenLifetimeHistogram.sumSeconds,
-      'handoff_token_lifetime_seconds_count ' + this.handoffTokenLifetimeHistogram.count,
-    );
-
-    counter(
-      'qr_v1_legacy_used_total',
-      'Total legacy v1 QR tokens accepted during v2 migration.',
-      this.qrV1LegacyUsedTotal,
-    );
-
+    lines.push(...operationalMetrics(labelsToString));
     return lines.join('\n') + '\n';
   }
 }

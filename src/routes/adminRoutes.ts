@@ -5,11 +5,13 @@ import { suspendUser, getDisputes } from '../controllers/adminController';
 import { getDashboardMetrics } from '../controllers/dashboardController';
 import { dlqController } from '../controllers/dlqController';
 import eventLogController from '../controllers/eventLogController';
+import { listContractInvocations } from '../controllers/adminContractController';
 import { UserRole } from '../interfaces/IUser';
+import { rotateAttestationKey } from '../controllers/attestationKeyController';
 import { buildQueryOptions } from '../middlewares/queryMiddleware';
 import { QueryFeatureConfig } from '../types/query';
 import { searchAdminDrivers } from '../controllers/adminDriverSearchController';
-import { getAdminProofMetrics } from '../controllers/metricsController';
+import { adminIndexerController } from '../controllers/adminIndexerController';
 
 const router = Router();
 
@@ -42,6 +44,7 @@ const adminDriverQueryConfig: QueryFeatureConfig = {
 // All admin routes require a valid JWT AND the admin role
 router.use(authenticate);
 router.use(requireRole(UserRole.ADMIN));
+router.post('/attestation-keys/rotate', rotateAttestationKey);
 
 /**
  * @openapi
@@ -386,6 +389,8 @@ router.get('/dlq', dlqController.getDlqEntries);
  *         description: Successfully retried the DLQ entry
  */
 router.post('/dlq/:id/retry', dlqController.retryDlqEntry);
+router.post('/dlq/requeue/bulk', dlqController.retryMany);
+router.delete('/dlq', dlqController.deleteMany);
 
 /**
  * @openapi
@@ -473,5 +478,7 @@ router.get(
   '/explorer/entities/:entityType/:entityId',
   eventLogController.getEventsForEntity.bind(eventLogController),
 );
+
+router.post('/indexer/dry-run', adminIndexerController.dryRun.bind(adminIndexerController));
 
 export default router;

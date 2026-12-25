@@ -8,6 +8,7 @@ import {
   WebhookDeliveryStatus,
 } from '../src/models/WebhookDeliveryAttempt';
 import { IDelivery, DeliveryStatus } from '../src/models/Delivery';
+import { webhookSocketBridge } from '../src/services/webhookSocketBridge';
 
 jest.mock('axios');
 const mockedAxios = axios as jest.Mocked<typeof axios>;
@@ -40,6 +41,34 @@ describe('WebhookService - Versioning and Batching (Issue #243)', () => {
   });
 
   describe('Webhook Registration & allowBatch', () => {
+    it('delivers opted-in socket and HTTP events concurrently', async () => {
+      const { webhook } = await webhookService.registerWebhook({
+        merchantId,
+        url: 'https://merchant.example.com/concurrent',
+        events: [WebhookEvent.DELIVERY_COMPLETED],
+        socketEnabled: true,
+      });
+      const bridgeSpy = jest
+        .spyOn(webhookSocketBridge, 'deliver')
+        .mockResolvedValue(true);
+      mockedAxios.post.mockResolvedValueOnce({ status: 200, data: { ok: true } });
+
+      const delivery = {
+        _id: new Types.ObjectId(),
+        sender: new Types.ObjectId(merchantId),
+        trackingNumber: 'TRK-CONCURRENT',
+        status: DeliveryStatus.COMPLETED,
+        driverId: 'DRV-CONCURRENT',
+      } as unknown as IDelivery;
+
+      await webhookService.dispatchDeliveryEvent(delivery, DeliveryStatus.COMPLETED);
+
+      expect(bridgeSpy).toHaveBeenCalledTimes(1);
+      expect(bridgeSpy.mock.calls[0][0]._id.toString()).toBe(webhook._id.toString());
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+      bridgeSpy.mockRestore();
+    });
+
     it('registers a webhook with allowBatch flag set to true', async () => {
       const { webhook, secret } = await webhookService.registerWebhook({
         merchantId,
@@ -185,6 +214,79 @@ describe('WebhookService - Versioning and Batching (Issue #243)', () => {
       expect(attempt).toBeDefined();
       expect(attempt?.status).toBe(WebhookDeliveryStatus.SUCCESS);
       expect(attempt?.payload.schemaVersion).toBe(DEFAULT_WEBHOOK_SCHEMA_VERSION);
+    });
+
+    it.each([
+      [WebhookEvent.ESCROW_VERIFIED, 'locked' as const],
+      [WebhookEvent.ESCROW_RELEASED, 'released' as const],
+    ])('dispatches %s with an HMAC-signed proof and delivery attempt', async (event, status) => {
+      const { webhook, secret } = await webhookService.registerWebhook({
+        merchantId,
+        url: 'https://merchant.example.com/escrow',
+        events: [event],
+      });
+      mockedAxios.post.mockResolvedValueOnce({ status: 200, data: { ok: true } });
+      const delivery = {
+        _id: new Types.ObjectId(),
+        sender: new Types.ObjectId(merchantId),
+        trackingNumber: 'TRK-ESCROW',
+        status: DeliveryStatus.FUNDED,
+      } as unknown as IDelivery;
+      const proof = {
+        ledger: 123,
+        transactionHash: 'a'.repeat(64),
+        confirmationCount: 3,
+      };
+
+      await webhookService.dispatchEscrowEvent(delivery, 'escrow-record-id', status, proof, false);
+      await webhookService.dispatchEscrowEvent(delivery, 'escrow-record-id', status, proof, false);
+
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+      const [, sentPayload, config] = mockedAxios.post.mock.calls[0];
+      const payload = sentPayload as Record<string, unknown>;
+      expect(payload.event).toBe(event);
+      expect(payload.data).toEqual(
+        expect.objectContaining({ escrowId: 'escrow-record-id', status, proof, stale: false }),
+      );
+      const signature = (config?.headers as Record<string, string>)['X-SwiftChain-Signature'];
+      expect(webhookService.verifySignature(JSON.stringify(payload), signature, secret)).toBe(true);
+
+      const attempt = await WebhookDeliveryAttempt.findOne({ webhook: webhook._id });
+      expect(attempt?.event).toBe(event);
+      expect(attempt?.status).toBe(WebhookDeliveryStatus.SUCCESS);
+      expect(await WebhookDeliveryAttempt.countDocuments({ webhook: webhook._id })).toBe(1);
+    });
+  });
+
+  describe('Event idempotency', () => {
+    it('persists and dispatches a source event only once for a webhook', async () => {
+      const { webhook } = await webhookService.registerWebhook({
+        merchantId,
+        url: 'https://merchant.example.com/idempotent',
+        events: [WebhookEvent.DELIVERY_COMPLETED],
+      });
+      mockedAxios.post.mockResolvedValue({ status: 200, data: { ok: true } });
+      const delivery = {
+        _id: new Types.ObjectId(),
+        sender: new Types.ObjectId(merchantId),
+        trackingNumber: 'TRK-IDEMPOTENT',
+        status: DeliveryStatus.COMPLETED,
+      } as unknown as IDelivery;
+
+      await Promise.all([
+        webhookService.dispatchDeliveryEvent(delivery, DeliveryStatus.COMPLETED, 'source-event-1'),
+        webhookService.dispatchDeliveryEvent(delivery, DeliveryStatus.COMPLETED, 'source-event-1'),
+      ]);
+
+      const attempts = await WebhookDeliveryAttempt.find({
+        webhook: webhook._id,
+        eventId: 'source-event-1',
+      });
+      expect(attempts).toHaveLength(1);
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+      expect((mockedAxios.post.mock.calls[0][1] as Record<string, unknown>).eventId).toBe(
+        'source-event-1',
+      );
     });
   });
 
