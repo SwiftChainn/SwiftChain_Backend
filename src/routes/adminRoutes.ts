@@ -5,6 +5,7 @@ import { suspendUser, getDisputes } from '../controllers/adminController';
 import { getDashboardMetrics } from '../controllers/dashboardController';
 import { dlqController } from '../controllers/dlqController';
 import eventLogController from '../controllers/eventLogController';
+import { listContractInvocations } from '../controllers/adminContractController';
 import { UserRole } from '../interfaces/IUser';
 import { rotateAttestationKey } from '../controllers/attestationKeyController';
 import { buildQueryOptions } from '../middlewares/queryMiddleware';
@@ -481,11 +482,42 @@ router.get(
   eventLogController.getEventsForEntity.bind(eventLogController),
 );
 
-// Verification audit trail (who verified which proof, and when).
-router.get(
-  '/verification-audit',
-  validate({ query: verificationAuditQuerySchema }),
-  listVerificationAudit,
-);
+/**
+ * @openapi
+ * /v1/admin/contract-invocations:
+ *   get:
+ *     tags: [Admin]
+ *     summary: List contract invocation history
+ *     description: Query and filter backend contract method invocations with pagination.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: method
+ *         schema: { type: string }
+ *       - in: query
+ *         name: contract
+ *         schema: { type: string }
+ *       - in: query
+ *         name: status
+ *         schema: { type: string, enum: [succeeded, failed] }
+ *       - in: query
+ *         name: from
+ *         schema: { type: string, format: date-time }
+ *       - in: query
+ *         name: to
+ *         schema: { type: string, format: date-time }
+ *       - in: query
+ *         name: page
+ *         schema: { type: integer, minimum: 1 }
+ *       - in: query
+ *         name: limit
+ *         schema: { type: integer, minimum: 1, maximum: 100 }
+ *     responses:
+ *       200: { description: Paginated contract invocation history }
+ *       401: { description: Missing or invalid token }
+ *       403: { description: Requester is not an admin }
+ */
+router.get('/contract-invocations', listContractInvocations);
 
 export default router;
