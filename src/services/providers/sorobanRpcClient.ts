@@ -61,3 +61,13 @@ export interface ISorobanRpcClient {
     durability?: StellarRpc.Durability,
   ): Promise<StellarRpc.Api.LedgerEntryResult | null>;
 }
+
+export class RpcBusyError extends Error {
+  constructor(
+    public readonly endpoint: string,
+    public readonly reason: 'saturated' | 'timeout',
+  ) {
+    super('RPC queue ' + reason + ' for ' + endpoint);
+    this.name = 'RpcBusyError';
+  }
+}

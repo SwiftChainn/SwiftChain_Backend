@@ -5,7 +5,12 @@ import type {
   SorobanGetEventsRequest,
 } from './sorobanRpcClient';
 
+import { recordContractRetry } from '../operationalMetrics';
+import { RpcBusyError } from './sorobanRpcClient';
+import { RpcLimiter, RpcBudget } from './rpcLimiter';
+
 export interface SorobanRpcEndpoint {
+  budget?: RpcBudget;
   url: string;
   client: ISorobanRpcClient;
 }
@@ -30,7 +35,7 @@ export interface EndpointHealthSnapshot {
 }
 
 interface EndpointHealth extends SorobanRpcEndpoint {
-  index: number;
+  limiter: RpcLimiter;
   primary: boolean;
   quarantineUntil: number;
   consecutiveFailures: number;
@@ -108,6 +113,10 @@ export class FailoverSorobanRpcClient implements ISorobanRpcClient {
     }
     this.now = options.now ?? Date.now;
     this.endpoints = endpoints.map((endpoint, index) => ({
+      limiter: new RpcLimiter(
+        'rpc_' + (index + 1),
+        endpoint.budget ?? { maxInFlight: 8, queueDepth: 64, waitTimeoutMs: 2000 },
+      ),
       ...endpoint,
       index,
       primary: endpoint.url === primaryUrl,
@@ -199,6 +208,17 @@ export class FailoverSorobanRpcClient implements ISorobanRpcClient {
     });
   }
 
+  public getContractData(
+    contractId: string,
+    key: xdr.ScVal,
+    durability?: StellarRpc.Durability,
+  ): Promise<StellarRpc.Api.LedgerEntryResult | null> {
+    return this.invoke('getContractData', (client) => {
+      if (!client.getContractData) throw new Error('Contract data reads unsupported');
+      return client.getContractData(contractId, key, durability);
+    });
+  }
+
   public sendTransaction(
     tx: Transaction | FeeBumpTransaction,
   ): Promise<StellarRpc.Api.SendTransactionResponse> {
@@ -227,10 +247,14 @@ export class FailoverSorobanRpcClient implements ISorobanRpcClient {
     for (const endpoint of attempts) {
       const startedAt = performance.now();
       try {
-        const result = await action(endpoint.client);
+        const result = await endpoint.limiter.run(() => {
+          if (causes.length) recordContractRetry();
+          return action(endpoint.client);
+        });
         this.recordSuccess(endpoint, performance.now() - startedAt);
         return result;
       } catch (error) {
+        if (error instanceof RpcBusyError) throw error;
         this.recordFailure(endpoint);
         causes.push(error);
         if (!retryable) {
@@ -252,32 +276,30 @@ export class FailoverSorobanRpcClient implements ISorobanRpcClient {
     const recovered = this.endpoints.filter(
       (endpoint) => endpoint.quarantineUntil > 0 && endpoint.quarantineUntil <= now,
     );
-    await Promise.all(recovered.map((endpoint) => this.probeSingleEndpoint(endpoint)));
-  }
-
-  private async probeSingleEndpoint(endpoint: EndpointHealth): Promise<void> {
-    const startedAt = performance.now();
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const health = await Promise.race([
-        endpoint.client.getHealth(),
-        new Promise<never>((_, reject) => {
-          timeout = setTimeout(
-            () => reject(new Error('Soroban RPC recovery probe timed out.')),
-            this.probeTimeoutMs,
-          );
-        }),
-      ]);
-      if (health.status !== 'healthy')
-        throw new Error('Soroban RPC health check did not return healthy.');
-      endpoint.lastProbeHealthy = true;
-      this.recordRecovery(endpoint, performance.now() - startedAt);
-    } catch {
-      endpoint.lastProbeHealthy = false;
-      this.recordFailure(endpoint);
-    } finally {
-      if (timeout) clearTimeout(timeout);
-    }
+    await Promise.all(
+      recovered.map(async (endpoint) => {
+        const startedAt = performance.now();
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const health = await Promise.race([
+            endpoint.limiter.run(() => endpoint.client.getHealth()),
+            new Promise<never>((_, reject) => {
+              timeout = setTimeout(
+                () => reject(new Error('Soroban RPC recovery probe timed out.')),
+                this.probeTimeoutMs,
+              );
+            }),
+          ]);
+          if (health.status !== 'healthy')
+            throw new Error('Soroban RPC health check did not return healthy.');
+          this.recordRecovery(endpoint, performance.now() - startedAt);
+        } catch {
+          this.recordFailure(endpoint);
+        } finally {
+          if (timeout) clearTimeout(timeout);
+        }
+      }),
+    );
   }
 
   private rankedEndpoints(): EndpointHealth[] {
@@ -285,6 +307,7 @@ export class FailoverSorobanRpcClient implements ISorobanRpcClient {
     return this.endpoints
       .filter((endpoint) => endpoint.quarantineUntil <= now)
       .sort((left, right) => {
+        if (left.limiter.full !== right.limiter.full) return left.limiter.full ? 1 : -1;
         const failureDifference = this.failureRate(left) - this.failureRate(right);
         if (failureDifference !== 0) return failureDifference;
         const latencyDifference = this.averageLatency(left) - this.averageLatency(right);

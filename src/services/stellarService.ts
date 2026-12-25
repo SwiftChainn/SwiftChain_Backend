@@ -1,3 +1,4 @@
+import { measureContractCall, recordContractRetry } from './operationalMetrics';
 import { assertLockContractAsset } from './currencyService';
 import {
   Account,
@@ -463,9 +464,20 @@ export class StellarService {
       try {
         // Each poll is itself retried, so a momentary blip does not consume a
         // whole polling slot and shorten the confirmation window.
-        txResponse = await this.callRpc('getTransaction', () => this.client.getTransaction(hash), {
-          hash,
-        });
+        let attempt = 0;
+        txResponse = await this.callRpc(
+          'getTransaction',
+          () =>
+            measureContractCall(
+              stellarConfig.escrowContractId || 'escrow',
+              'getTransaction',
+              () => this.client.getTransaction(hash),
+              ++attempt,
+            ),
+          {
+            hash,
+          },
+        );
       } catch (error) {
         logger.warn(
           `[StellarService] getTransaction poll ${poll}/${maxPolls} failed: ${extractMessage(
@@ -538,9 +550,11 @@ export class StellarService {
 
   private async prepare(transaction: Transaction): Promise<Transaction> {
     try {
-      return await this.callRpc('prepareTransaction', () =>
-        this.client.prepareTransaction(transaction),
-      );
+      let attempt = 0;
+      return await this.callRpc('prepareTransaction', () => {
+        if (++attempt > 1) recordContractRetry();
+        return this.client.prepareTransaction(transaction);
+      });
     } catch (error) {
       const message = extractMessage(error);
 

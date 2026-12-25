@@ -1,3 +1,4 @@
+import { measureContractCall } from './operationalMetrics';
 /**
  * adminContractService.ts
  *
@@ -139,16 +140,18 @@ export class AdminContractService {
   async init(input: InitContractInput): Promise<ContractOperationRecord> {
     const args: IContractArg[] = input.args.map(({ type, value }) => ({ type, value }));
 
-    return this.execute(
-      'init',
-      {
-        requestedBy: input.requestedBy,
-        contractId: input.contractId,
-        method: input.method,
-        args,
-      },
-      () => new Contract(input.contractId).call(input.method, ...input.args.map(toScVal)),
-      () => input.contractId,
+    return measureContractCall(input.contractId, input.method, () =>
+      this.execute(
+        'init',
+        {
+          requestedBy: input.requestedBy,
+          contractId: input.contractId,
+          method: input.method,
+          args,
+        },
+        () => new Contract(input.contractId).call(input.method, ...input.args.map(toScVal)),
+        () => input.contractId,
+      ),
     );
   }
 

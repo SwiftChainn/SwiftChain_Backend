@@ -176,6 +176,9 @@ interface EnvConfig {
   INDEXER_MAX_PAYLOAD_BYTES: number;
   /** Soroban RPC endpoint. Blank resolves to the default URL for the network. */
   SOROBAN_RPC_URL: string;
+  SOROBAN_RPC_MAX_IN_FLIGHT: number[];
+  SOROBAN_RPC_QUEUE_DEPTH: number;
+  SOROBAN_RPC_QUEUE_TIMEOUT_MS: number;
   SOROBAN_RPC_URLS: string;
   SOROBAN_RPC_PRIMARY_URL: string;
   SOROBAN_RPC_QUARANTINE_MS: number;
@@ -603,6 +606,13 @@ const envSchema = z.object({
     .pipe(z.enum(['mainnet', 'testnet', 'futurenet', 'standalone']))
     .default('testnet'),
   SOROBAN_RPC_URL: z.string().trim().default(''),
+  SOROBAN_RPC_MAX_IN_FLIGHT: z
+    .string()
+    .default('8')
+    .transform((value) => value.split(',').map(Number))
+    .pipe(z.array(z.number().int().min(1).max(10000))),
+  SOROBAN_RPC_QUEUE_DEPTH: z.coerce.number().int().min(0).max(10000).default(64),
+  SOROBAN_RPC_QUEUE_TIMEOUT_MS: z.coerce.number().int().min(1).max(300000).default(2000),
   SOROBAN_RPC_URLS: z.string().trim().default(''),
   SOROBAN_RPC_PRIMARY_URL: z.string().trim().default(''),
   SOROBAN_RPC_QUARANTINE_MS: z.coerce.number().int().min(100).max(300_000).default(30_000),

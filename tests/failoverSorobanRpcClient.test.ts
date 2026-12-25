@@ -200,3 +200,27 @@ describe('FailoverSorobanRpcClient', () => {
     ]);
   });
 });
+
+it('routes around a saturated primary without quarantining it or sharing permits', async () => {
+  let release!: () => void;
+  const first = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const primary = makeClient({
+    getLatestLedger: jest.fn(async () => {
+      await first;
+      return { sequence: 1 };
+    }),
+  });
+  const secondary = makeClient({ getLatestLedger: jest.fn().mockResolvedValue({ sequence: 2 }) });
+  const budget = { maxInFlight: 1, queueDepth: 0, waitTimeoutMs: 100 };
+  const pool = new FailoverSorobanRpcClient([
+    { url: 'primary', client: primary, budget },
+    { url: 'secondary', client: secondary, budget },
+  ]);
+  const blocked = pool.getLatestLedger();
+  await expect(pool.getLatestLedger()).resolves.toMatchObject({ sequence: 2 });
+  release();
+  await expect(blocked).resolves.toMatchObject({ sequence: 1 });
+  expect(primary.getLatestLedger).toHaveBeenCalledTimes(1);
+});

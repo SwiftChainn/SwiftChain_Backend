@@ -350,6 +350,16 @@ export interface LocationUpdateAck {
  * Events that the server emits to clients.
  */
 export interface ServerToClientEvents {
+  event_feed: (
+    frame: import('../services/eventFeed').FeedFrame,
+    ack: (cursor: number) => void,
+  ) => void;
+  event_feed_status: (
+    frame: import('../services/operationalMetrics').FeedSnapshot & {
+      topic: string;
+      alert: boolean;
+    },
+  ) => void;
   ping: (payload: PingPayload) => void;
   disconnect_notice: (payload: DisconnectPayload) => void;
   location_sync_ack: (payload: LocationSyncAck) => void;

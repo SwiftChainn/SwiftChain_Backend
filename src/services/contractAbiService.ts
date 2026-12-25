@@ -1,3 +1,4 @@
+import { measureContractCall } from './operationalMetrics';
 import { rpc as StellarRpc, scValToNative, xdr } from '@stellar/stellar-sdk';
 import env from '../config/env';
 import { escrowIndexerConfig } from '../config/escrow';
@@ -200,7 +201,9 @@ export function createRpcContractVersionReader(rpc: ISorobanRpcClient): Contract
     }
 
     const key = xdr.ScVal.scvSymbol(versionKey);
-    const entry = await rpc.getContractData(contractId, key, StellarRpc.Durability.Persistent);
+    const entry = await measureContractCall(contractId, 'getContractData', () =>
+      rpc.getContractData!(contractId, key, StellarRpc.Durability.Persistent),
+    );
     if (!entry) {
       return null;
     }

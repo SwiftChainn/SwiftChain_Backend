@@ -1,3 +1,4 @@
+import { measureContractCall } from './operationalMetrics';
 import { Address, StrKey, scValToNative, xdr } from '@stellar/stellar-sdk';
 import type { rpc as StellarRpc } from '@stellar/stellar-sdk';
 import { z } from 'zod';
@@ -215,7 +216,9 @@ export class ContractStateService {
     }
     if (existing) this.cache.delete(cacheKey);
 
-    const pending = this.readAndValidateEntry(key, schema);
+    const pending = measureContractCall(kind, 'getLedgerEntries', () =>
+      this.readAndValidateState(key, schema),
+    );
     if (this.cacheTtlMs > 0) {
       while (this.cache.size >= MAX_CACHE_ENTRIES) {
         const oldestKey = this.cache.keys().next().value;

@@ -1,3 +1,4 @@
+import { measureContractCall } from '../services/operationalMetrics';
 import { rpc as StellarRpc, scValToNative, xdr } from '@stellar/stellar-sdk';
 import { escrowIndexerConfig } from '../config/escrow';
 import type { EscrowFundedInput } from '../services/escrow.service';
@@ -155,16 +156,20 @@ export async function syncEscrowFundedEvents(
     throw new Error('No escrow contract id configured. Set ESCROW_CONTRACT_ID.');
   }
 
-  const response = await sorobanRpcClient.getEvents({
-    startLedger,
-    filters: [
-      {
-        type: 'contract',
-        contractIds: [contractId],
-        topics: [[xdr.ScVal.scvSymbol(escrowIndexerConfig.fundedEventTopic).toXDR('base64'), '*']],
-      },
-    ],
-  });
+  const response = await measureContractCall(contractId, 'getEvents', () =>
+    sorobanRpcClient.getEvents({
+      startLedger,
+      filters: [
+        {
+          type: 'contract',
+          contractIds: [contractId],
+          topics: [
+            [xdr.ScVal.scvSymbol(escrowIndexerConfig.fundedEventTopic).toXDR('base64'), '*'],
+          ],
+        },
+      ],
+    }),
+  );
 
   const results: EscrowEventProcessResult[] = [];
 
@@ -402,16 +407,18 @@ export async function syncEscrowReleasedEvents(
     throw new Error('No escrow contract id configured. Set ESCROW_CONTRACT_ID.');
   }
 
-  const response = await sorobanRpcClient.getEvents({
-    startLedger,
-    filters: [
-      {
-        type: 'contract',
-        contractIds: [contractId],
-        topics: [[xdr.ScVal.scvSymbol('escrow_released').toXDR('base64'), '*']],
-      },
-    ],
-  });
+  const response = await measureContractCall(contractId, 'getEvents', () =>
+    sorobanRpcClient.getEvents({
+      startLedger,
+      filters: [
+        {
+          type: 'contract',
+          contractIds: [contractId],
+          topics: [[xdr.ScVal.scvSymbol('escrow_released').toXDR('base64'), '*']],
+        },
+      ],
+    }),
+  );
 
   const results: EscrowEventProcessResult[] = [];
 
@@ -452,16 +459,18 @@ export async function syncEscrowRefundedEvents(
     throw new Error('No escrow contract id configured. Set ESCROW_CONTRACT_ID.');
   }
 
-  const response = await sorobanRpcClient.getEvents({
-    startLedger,
-    filters: [
-      {
-        type: 'contract',
-        contractIds: [contractId],
-        topics: [[xdr.ScVal.scvSymbol('escrow_refunded').toXDR('base64'), '*']],
-      },
-    ],
-  });
+  const response = await measureContractCall(contractId, 'getEvents', () =>
+    sorobanRpcClient.getEvents({
+      startLedger,
+      filters: [
+        {
+          type: 'contract',
+          contractIds: [contractId],
+          topics: [[xdr.ScVal.scvSymbol('escrow_refunded').toXDR('base64'), '*']],
+        },
+      ],
+    }),
+  );
 
   const results: EscrowEventProcessResult[] = [];
 

@@ -1,3 +1,4 @@
+import { operationalMetrics } from './operationalMetrics';
 import mongoose from 'mongoose';
 import { redisClient } from '../config/redis';
 import { getAllCircuitBreakerStatuses } from '../utils/circuitBreaker';
@@ -651,50 +652,7 @@ class PrometheusMetricsService {
       socketMetrics.messageLatencyMs.p99,
     );
 
-    lines.push(
-      '# HELP handoff_verifications_total Total handoff proof verification attempts by outcome.',
-      '# TYPE handoff_verifications_total counter',
-    );
-    for (const outcome of PROOF_VERIFICATION_OUTCOMES) {
-      lines.push(
-        'handoff_verifications_total' +
-          labelsToString({ outcome }) +
-          ' ' +
-          (this.handoffVerificationsTotal.get(outcome) ?? 0),
-      );
-    }
-
-    lines.push(
-      '# HELP handoff_token_lifetime_seconds Lifetime of handoff QR tokens at verification time in seconds.',
-      '# TYPE handoff_token_lifetime_seconds histogram',
-    );
-    TOKEN_LIFETIME_BUCKETS_SECONDS.forEach((boundary, index) => {
-      lines.push(
-        'handoff_token_lifetime_seconds_bucket' +
-          labelsToString({ le: boundary }) +
-          ' ' +
-          this.handoffTokenLifetimeHistogram.bucketCounts[index],
-      );
-    });
-    lines.push(
-      'handoff_token_lifetime_seconds_bucket' +
-        labelsToString({ le: '+Inf' }) +
-        ' ' +
-        this.handoffTokenLifetimeHistogram.count,
-      'handoff_token_lifetime_seconds_sum ' + this.handoffTokenLifetimeHistogram.sumSeconds,
-      'handoff_token_lifetime_seconds_count ' + this.handoffTokenLifetimeHistogram.count,
-    );
-
-    counter(
-      'qr_v1_legacy_used_total',
-      'Total legacy v1 QR tokens accepted during v2 migration.',
-      this.qrV1LegacyUsedTotal,
-    );
-    gauge('indexer_lag_alert_level', 'Current indexer lag alert level: normal=0 warning=1 critical=2 pager=3.', this.indexerLagAlertLevel);
-    gauge('indexer_effective_interval_ms', 'Current effective poll interval.', this.indexerEffectiveIntervalMs);
-    gauge('indexer_empty_run_count', 'Consecutive empty poll runs.', this.indexerEmptyRuns);
-    counter('event_dedup_pruned_total', 'Dedup index entries pruned by retention.', this.dedupPrunedTotal);
-
+    lines.push(...operationalMetrics(labelsToString));
     return lines.join('\n') + '\n';
   }
 }
