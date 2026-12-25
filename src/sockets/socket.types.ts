@@ -1,10 +1,13 @@
 import { Socket } from 'socket.io';
+import type { EventFeedFrame } from '../services/eventFeedService';
 
 /**
  * Payload broadcast to a delivery room when the escrow indexer confirms a
  * status change on-chain (see `emitDeliveryStatusUpdated`).
  */
 export interface DeliveryStatusUpdatedPayload {
+  /** Stable ID shared by socket and webhook deliveries of the same event. */
+  eventId?: string;
   /** Stellar contract id whose event carried the status change (absent for off-chain milestones). */
   contractId?: string;
   /** Delivery the status change applies to. */
@@ -17,6 +20,135 @@ export interface DeliveryStatusUpdatedPayload {
   seq?: number;
   /** ISO timestamp the milestone occurred. */
   occurredAt?: string;
+  /**
+   * Opaque replay cursor positioned at this event. A client that disconnects
+   * sends the last one it received in `replay_request` to recover exactly the
+   * events it missed. Absent when the milestone could not be recorded, and
+   * on chain-confirmed pushes from the escrow indexer, which are not part of
+   * the replayable milestone log.
+   */
+  cursor?: string;
+}
+
+// ─── Reconnect replay types ──────────────────────────────────────────────────
+
+/**
+ * Sent by a client after reconnecting (and re-joining `delivery:<id>`) to
+ * fetch the delivery events it missed while offline.
+ */
+export interface ReplayRequestPayload {
+  deliveryId: string;
+  /**
+   * Last cursor the client received for this delivery. Omit to replay the
+   * log from the beginning (e.g. a client that never saw an event).
+   */
+  cursor?: string;
+  /** Page size; clamped to `SOCKET_REPLAY_MAX_BATCH`. */
+  limit?: number;
+}
+
+/** One page of replayed events, oldest first. */
+export interface ReplayBatchPayload {
+  deliveryId: string;
+  events: DeliveryStatusUpdatedPayload[];
+  /** Cursor positioned after the last event of this page (or unchanged if empty). */
+  nextCursor: string;
+  /** True when more events follow; request again with `nextCursor`. */
+  hasMore: boolean;
+}
+
+export type ReplayErrorCode =
+  | 'UNAUTHENTICATED'
+  | 'INVALID_REQUEST'
+  | 'NOT_SUBSCRIBED'
+  | 'CURSOR_MALFORMED'
+  | 'CURSOR_INVALID_SIGNATURE'
+  | 'CURSOR_SCOPE_MISMATCH'
+  | 'CURSOR_EXPIRED'
+  | 'CURSOR_AHEAD_OF_LOG'
+  | 'HISTORY_GAP'
+  | 'INTERNAL';
+
+// ─── Admin live channel types ────────────────────────────────────────────────
+
+/**
+ * Envelope shared by every admin-channel frame. `version` changes only on a
+ * breaking payload change. `seq` increases by one per frame on the channel,
+ * so a gap means frames were dropped (e.g. backlog).
+ */
+export interface AdminFrameEnvelope {
+  version: 1;
+  seq: number;
+  network: string;
+  /** When the underlying metric changed (ISO 8601). */
+  observedAt: string;
+}
+
+/** Ingestion lag: how far the indexer checkpoint trails the network head. */
+export interface IndexerLagFrame extends AdminFrameEnvelope {
+  source: 'poller' | 'monitor';
+  processedLedger: number;
+  networkLedger: number;
+  lagLedgers: number;
+  thresholdLedgers: number;
+  breached: boolean;
+}
+
+/** One poll cycle's outcome, plus process-lifetime totals by event type. */
+export interface IndexerProcessedFrame extends AdminFrameEnvelope {
+  fromLedger: number;
+  toLedger: number;
+  fetched: number;
+  processed: number;
+  duplicates: number;
+  failed: number;
+  totals: {
+    processed: Record<string, number>;
+    failed: Record<string, number>;
+  };
+}
+
+/** An ingestion failure, a handler failure, a paused pipeline or a failed lag check. */
+export interface IndexerErrorFrame extends AdminFrameEnvelope {
+  kind: 'cycle_failed' | 'handler_failed' | 'ingestion_paused' | 'lag_check_failed';
+  message: string;
+  eventType?: string;
+  ledger?: number;
+  transactionHash?: string;
+  /** Process-lifetime count of failed poll cycles. */
+  ingestionErrorsTotal: number;
+}
+
+// ─── Rate limit types ────────────────────────────────────────────────────────
+
+export type RateLimitViolationCode =
+  | 'TOPIC_LIMIT_EXCEEDED'
+  | 'MESSAGE_RATE_EXCEEDED'
+  | 'BACKLOG_EXCEEDED';
+
+/**
+ * Typed refusal sent when a connection exceeds one of its budgets. Sent once
+ * when a connection starts violating a limit, not for every refused message
+ * or dropped frame.
+ */
+export interface RateLimitErrorPayload {
+  code: RateLimitViolationCode;
+  message: string;
+  /** The budget that was exceeded. */
+  limit: number;
+  /** Client event that was refused, or server event that was dropped. */
+  event?: string;
+  /** Room whose subscription was refused (topic limit). */
+  room?: string;
+  /** Earliest time a refused message would be accepted (message rate). */
+  retryAfterMs?: number;
+}
+
+/** Emitted instead of `replay_batch` when a replay request is refused. */
+export interface ReplayErrorPayload {
+  deliveryId?: string;
+  code: ReplayErrorCode;
+  message: string;
 }
 
 export interface HandoffEventPayload {
@@ -218,6 +350,16 @@ export interface LocationUpdateAck {
  * Events that the server emits to clients.
  */
 export interface ServerToClientEvents {
+  event_feed: (
+    frame: import('../services/eventFeed').FeedFrame,
+    ack: (cursor: number) => void,
+  ) => void;
+  event_feed_status: (
+    frame: import('../services/operationalMetrics').FeedSnapshot & {
+      topic: string;
+      alert: boolean;
+    },
+  ) => void;
   ping: (payload: PingPayload) => void;
   disconnect_notice: (payload: DisconnectPayload) => void;
   location_sync_ack: (payload: LocationSyncAck) => void;
@@ -231,6 +373,18 @@ export interface ServerToClientEvents {
   auth_refresh_ack: (payload: AuthRefreshAckPayload) => void;
   /** Push a chain-confirmed delivery status change to a delivery room. */
   delivery_status_updated: (payload: DeliveryStatusUpdatedPayload) => void;
+  /** A page of delivery events missed while disconnected. */
+  replay_batch: (payload: ReplayBatchPayload) => void;
+  /** A replay request was refused (bad/stale cursor, not subscribed, ...). */
+  replay_error: (payload: ReplayErrorPayload) => void;
+  /** A per-connection budget (topics, message rate, backlog) was exceeded. */
+  rate_limit_error: (payload: RateLimitErrorPayload) => void;
+  /** Admin live channel: indexer lag. */
+  indexer_lag: (payload: IndexerLagFrame) => void;
+  /** Admin live channel: poll-cycle processed counts. */
+  indexer_processed: (payload: IndexerProcessedFrame) => void;
+  /** Admin live channel: ingestion errors. */
+  indexer_error: (payload: IndexerErrorFrame) => void;
   handoff_event: (payload: HandoffEventPayload) => void;
   /** Opted-in merchant webhook event, scoped to that merchant's authenticated sockets. */
   webhook_event: (payload: unknown) => void;
@@ -244,6 +398,8 @@ export interface ServerToClientEvents {
   read_receipt: (payload: ReadReceiptBroadcast) => void;
   /** Room join/chat errors (e.g. not a participant of the delivery). */
   chat_error: (payload: ChatErrorPayload) => void;
+  /** Typed error for a scoped subscription request that is not authorized. */
+  subscription_error: (payload: SubscriptionErrorPayload) => void;
 }
 
 /** Client → server chat message, sent to a joined `delivery:<id>` room. */
@@ -285,12 +441,23 @@ export interface ChatErrorPayload {
   deliveryId?: string;
 }
 
+export interface SubscriptionErrorPayload {
+  code: 'SUBSCRIPTION_SCOPE_DENIED' | 'SUBSCRIPTION_ROOM_REQUIRED' | 'SUBSCRIPTION_TOPIC_INVALID';
+  message: string;
+}
+
+export interface JoinTopicPayload {
+  room: string;
+  topic: SocketEventTopic;
+}
+
 /**
  * Events that clients emit to the server.
  */
 export interface ClientToServerEvents {
   pong: (payload: PongPayload) => void;
   join_room: (room: string) => void;
+  join_topic: (payload: JoinTopicPayload) => void;
   leave_room: (room: string) => void;
   /** Fired by a client to acknowledge a queued server-side message. */
   message_ack: (messageId: string) => void;
@@ -309,6 +476,10 @@ export interface ClientToServerEvents {
   typing: (payload: TypingPayload) => void;
   /** Read receipt for messages in a joined delivery room. */
   read_receipt: (payload: ReadReceiptPayload) => void;
+  /** Subscribe to snapshot + live event feed topics. */
+  subscribe_feed: (payload: { topics: string[]; pageSize?: number }) => void;
+  /** Unsubscribe from event feed topics. */
+  unsubscribe_feed: (payload?: { topics?: string[] }) => void;
 }
 
 /**
@@ -316,6 +487,19 @@ export interface ClientToServerEvents {
  */
 export interface InterServerEvents {
   ping: () => void;
+}
+
+/**
+ * Who a connection belongs to for multi-tenant stream isolation, resolved
+ * from the database at connect (see `src/sockets/multiTenancy.ts`).
+ */
+export interface TenantContext {
+  userId: string;
+  role: string;
+  /** Platform admin: may subscribe to any stream, and every grant is audited. */
+  isGlobal: boolean;
+  /** Active fleets this user operates (owner, admin or viewer member). */
+  operatedFleetIds: string[];
 }
 
 /**
@@ -327,6 +511,8 @@ export interface SocketData {
   connectedAt: number;
   /** JWT expiration timestamp in ms */
   tokenExp?: number;
+  /** Tenant context; absent until resolved, and for unauthenticated sockets. */
+  tenant?: TenantContext;
 }
 
 /**

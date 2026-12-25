@@ -440,6 +440,17 @@ Fleet invitations define:
 { driverId: 1 }
 ```
 
+## Realtime Fleet Streams
+
+Fleet operators (the owner and `admin`/`viewer` members) automatically join
+`fleet:<fleetId>` when their socket connects. They receive
+`delivery_status_updated` and `handoff_event` for deliveries whose assigned
+driver works for that fleet, and for no other fleet's deliveries. If a driver
+belongs to several active fleets, their deliveries go to no fleet stream.
+
+See "Multi-Tenant Isolation" in `backend/docs/socket-protol.md` for the full
+rules.
+
 ## Implementation References
 
 ```text
@@ -448,5 +459,8 @@ src/controllers/fleetController.ts
 src/services/fleetService.ts
 src/models/Fleet.ts
 src/models/FleetInvitation.ts
+src/repositories/FleetRepository.ts
+src/sockets/multiTenancy.ts
 tests/fleet.test.ts
+tests/integration/sockets/multiTenancy.test.ts
 ```
