@@ -103,24 +103,12 @@ interface EnvConfig {
   SOCKET_TOKEN_CHECK_INTERVAL_MS: number;
   /** Grace period (ms) granted after a socket token expires. Default: 30000 */
   SOCKET_TOKEN_GRACE_PERIOD_MS: number;
-  /** Maximum topic subscriptions allowed per socket connection. Default: 50 */
-  SOCKET_MAX_TOPIC_SUBSCRIPTIONS: number;
-  /** Send backlog count threshold to trigger backpressure buffering. Default: 25 */
-  SOCKET_BACKPRESSURE_HIGH_WATERMARK: number;
-  /** Send backlog count threshold to recover from backpressure. Default: 10 */
-  SOCKET_BACKPRESSURE_LOW_WATERMARK: number;
-  /** Maximum buffered frames per slow consumer before dropping. Default: 50 */
-  SOCKET_BACKPRESSURE_BUFFER_MAX: number;
-  /** Send/pong latency (ms) threshold to trigger backpressure. Default: 1000 */
-  SOCKET_BACKPRESSURE_LATENCY_MS: number;
-  /** Consecutive drops before disconnecting a slow consumer. Default: 20 */
-  SOCKET_BACKPRESSURE_DISCONNECT_DROPS: number;
-  /** Maximum age (ms) for a valid event-feed replay cursor. Default: 86400000 */
-  SOCKET_CURSOR_MAX_AGE_MS: number;
-  /** Default number of events returned per cursor replay page. Default: 100 */
-  SOCKET_REPLAY_DEFAULT_LIMIT: number;
-  /** Maximum number of events returned per cursor replay page. Default: 500 */
-  SOCKET_REPLAY_MAX_LIMIT: number;
+  /** Coalescing window (ms) for repeated in-progress socket status frames. Default: 250 */
+  SOCKET_EVENT_COMPACTION_WINDOW_MS: number;
+  /** Default lifetime (s) for scoped socket subscription tokens. Default: 300 */
+  SOCKET_SUBSCRIPTION_TOKEN_DEFAULT_TTL_SECONDS: number;
+  /** Maximum lifetime (s) for scoped socket subscription tokens. Default: 3600 */
+  SOCKET_SUBSCRIPTION_TOKEN_MAX_TTL_SECONDS: number;
   /** Maximum location updates accepted in a single offline-sync batch. Default: 500 */
   SYNC_BATCH_SIZE_LIMIT: number;
 
@@ -532,15 +520,13 @@ const envSchema = z.object({
   SOCKET_MESSAGE_MAX_RETRIES: z.coerce.number().int().min(0).max(20).default(5),
   SOCKET_TOKEN_CHECK_INTERVAL_MS: z.coerce.number().int().min(1000).default(60000),
   SOCKET_TOKEN_GRACE_PERIOD_MS: z.coerce.number().int().min(0).default(30000),
-  SOCKET_MAX_TOPIC_SUBSCRIPTIONS: z.coerce.number().int().min(1).max(500).default(50),
-  SOCKET_BACKPRESSURE_HIGH_WATERMARK: z.coerce.number().int().min(1).default(25),
-  SOCKET_BACKPRESSURE_LOW_WATERMARK: z.coerce.number().int().min(0).default(10),
-  SOCKET_BACKPRESSURE_BUFFER_MAX: z.coerce.number().int().min(1).default(50),
-  SOCKET_BACKPRESSURE_LATENCY_MS: z.coerce.number().int().min(10).default(1000),
-  SOCKET_BACKPRESSURE_DISCONNECT_DROPS: z.coerce.number().int().min(1).default(20),
-  SOCKET_CURSOR_MAX_AGE_MS: z.coerce.number().int().min(1000).default(86_400_000),
-  SOCKET_REPLAY_DEFAULT_LIMIT: z.coerce.number().int().min(1).max(500).default(100),
-  SOCKET_REPLAY_MAX_LIMIT: z.coerce.number().int().min(1).max(2000).default(500),
+  SOCKET_EVENT_COMPACTION_WINDOW_MS: z.coerce.number().int().min(1).max(60000).default(250),
+  SOCKET_SUBSCRIPTION_TOKEN_DEFAULT_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(30)
+    .default(300),
+  SOCKET_SUBSCRIPTION_TOKEN_MAX_TTL_SECONDS: z.coerce.number().int().min(30).default(3600),
   SYNC_BATCH_SIZE_LIMIT: z.coerce.number().int().min(1).max(10000).default(500),
 
   // ── Driver location ingestion ─────────────────────────────────

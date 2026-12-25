@@ -229,6 +229,38 @@ describe('WebhookService - Versioning and Batching (Issue #243)', () => {
     });
   });
 
+  describe('Event idempotency', () => {
+    it('persists and dispatches a source event only once for a webhook', async () => {
+      const { webhook } = await webhookService.registerWebhook({
+        merchantId,
+        url: 'https://merchant.example.com/idempotent',
+        events: [WebhookEvent.DELIVERY_COMPLETED],
+      });
+      mockedAxios.post.mockResolvedValue({ status: 200, data: { ok: true } });
+      const delivery = {
+        _id: new Types.ObjectId(),
+        sender: new Types.ObjectId(merchantId),
+        trackingNumber: 'TRK-IDEMPOTENT',
+        status: DeliveryStatus.COMPLETED,
+      } as unknown as IDelivery;
+
+      await Promise.all([
+        webhookService.dispatchDeliveryEvent(delivery, DeliveryStatus.COMPLETED, 'source-event-1'),
+        webhookService.dispatchDeliveryEvent(delivery, DeliveryStatus.COMPLETED, 'source-event-1'),
+      ]);
+
+      const attempts = await WebhookDeliveryAttempt.find({
+        webhook: webhook._id,
+        eventId: 'source-event-1',
+      });
+      expect(attempts).toHaveLength(1);
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+      expect((mockedAxios.post.mock.calls[0][1] as Record<string, unknown>).eventId).toBe(
+        'source-event-1',
+      );
+    });
+  });
+
   describe('Event Batching & Flush Window', () => {
     it('groups multiple events for batch-enabled subscriber into a single delivery.batch request', async () => {
       const { webhook, secret } = await webhookService.registerWebhook({

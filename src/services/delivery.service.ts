@@ -187,14 +187,16 @@ export class DeliveryService {
       );
     }
 
+    const eventId = record ? String(record._id) : undefined;
     await this.runConsumer('notification', deliveryId, () =>
       notificationService.notifyDeliveryTransition(delivery, toStatus),
     );
     await this.runConsumer('webhook', deliveryId, () =>
-      webhookService.dispatchDeliveryEvent(delivery, toStatus),
+      webhookService.dispatchDeliveryEvent(delivery, toStatus, eventId),
     );
     await this.runConsumer('socket', deliveryId, async () => {
       emitDeliveryStatusUpdated(deliveryId, {
+        eventId,
         contractId: delivery.contractId,
         deliveryId,
         status: toStatus,
