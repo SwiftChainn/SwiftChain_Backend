@@ -232,7 +232,12 @@ interface EnvConfig {
   // ── Escrow indexer ────────────────────────────────────────────
   /** Contract id the escrow indexer watches. Blank disables indexer jobs. */
   ESCROW_CONTRACT_ID: string;
-  ESCROW_CONTRACT_IDS: Partial<Record<StellarNetwork, string>>;
+  /** HMAC key used to sign fresh escrow verification responses. */
+  ESCROW_VERIFICATION_SIGNING_SECRET: string;
+  /** Lifetime of a public escrow proof token in seconds. Default: 604800 (7 days) */
+  ESCROW_PROOF_TOKEN_TTL_SECONDS: number;
+  /** Requests per IP per 15 minutes on the public escrow proof endpoint. Default: 60 */
+  ESCROW_PROOF_RATE_LIMIT_MAX: number;
   /** Event topic the escrow indexer filters on. Default: escrow_funded */
   ESCROW_FUNDED_EVENT_TOPIC: string;
   /**
@@ -650,30 +655,11 @@ const envSchema = z.object({
 
   // ── Escrow indexer ─────────────────────────────────────────────────────────
   ESCROW_CONTRACT_ID: z.string().trim().default(''),
-  ESCROW_CONTRACT_IDS: z
-    .string()
-    .default('{}')
-    .transform((value, ctx) => {
-      try {
-        return JSON.parse(value) as unknown;
-      } catch {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'Expected JSON mapping networks to contract IDs',
-        });
-        return z.NEVER;
-      }
-    })
-    .pipe(
-      z
-        .object({
-          mainnet: z.string().trim().optional(),
-          testnet: z.string().trim().optional(),
-          standalone: z.string().trim().optional(),
-          futurenet: z.string().trim().optional(),
-        })
-        .strict(),
-    ),
+  ESCROW_VERIFICATION_SIGNING_SECRET: z.string().trim().default(''),
+  ESCROW_PROOF_TOKEN_TTL_SECONDS: numeric(
+    z.coerce.number().int().min(60).max(2_592_000).default(604_800),
+  ),
+  ESCROW_PROOF_RATE_LIMIT_MAX: numeric(z.coerce.number().int().min(1).max(10_000).default(60)),
   ESCROW_FUNDED_EVENT_TOPIC: z.string().trim().min(1).default('escrow_funded'),
   INDEXER_POLL_INTERVAL_MS: numeric(z.coerce.number().int().min(1000).max(300000).default(10000)),
   INDEXER_POLL_JITTER_RATIO: numeric(z.coerce.number().min(0).max(0.5).default(0.2)),

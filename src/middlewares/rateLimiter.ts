@@ -41,35 +41,25 @@ export const apiLimiter = rateLimit({
 });
 
 /**
- * Strict limiter for escrow proof exports (issue #367). Exports produce a
- * signed attestation (and a rendered PDF), so they are capped per actor —
- * keyed by authenticated user id when present, otherwise by IP — well
- * below the general API limit. The factory exists so tests can build a
- * limiter with a tiny cap; the exported instance uses the validated env
- * configuration and is effectively disabled in tests, like the limiters
- * above.
+ * Build the limiter for unauthenticated escrow proof lookups (#362).
+ * Tokens are unguessable, but the endpoint is public, so it is capped per IP
+ * to keep it from being used for token probing or scraping. A factory, so
+ * tests can exercise the cap with a small `max`.
  */
-export const createEscrowProofExportLimiter = (
-  max: number,
-  windowMs: number,
+export const createPublicProofLimiter = (
+  max: number = env.ESCROW_PROOF_RATE_LIMIT_MAX,
 ): ReturnType<typeof rateLimit> =>
   rateLimit({
-    windowMs,
+    windowMs: 15 * 60 * 1000,
     max,
     standardHeaders: true,
     legacyHeaders: false,
-    keyGenerator: (req) => {
-      const user = (req as { user?: { _id?: unknown; id?: unknown } }).user;
-      const userId = user?._id ?? user?.id;
-      return userId ? `escrow-proof-export:${String(userId)}` : `escrow-proof-export:${req.ip}`;
-    },
     message: {
       status: 'error',
-      message: 'Too many escrow proof exports. Please try again later.',
+      message: 'Too many escrow proof requests. Please try again later.',
     },
   });
 
-export const escrowProofExportLimiter = createEscrowProofExportLimiter(
-  isTest ? TEST_UNLIMITED_MAX : env.ESCROW_PROOF_EXPORT_RATE_LIMIT_MAX,
-  env.ESCROW_PROOF_EXPORT_RATE_LIMIT_WINDOW_MS,
+export const publicProofLimiter = createPublicProofLimiter(
+  isTest ? TEST_UNLIMITED_MAX : env.ESCROW_PROOF_RATE_LIMIT_MAX,
 );

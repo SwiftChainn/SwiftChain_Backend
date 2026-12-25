@@ -568,176 +568,11 @@ export class EscrowVerificationService {
         `onChain=${result.onChain?.display} verified=${verified}`,
     );
 
-    return result;
-import crypto from 'crypto';
-import { StatusCodes } from 'http-status-codes';
-import { EscrowStatus } from '../models/Escrow';
-import type { IEscrow } from '../models/Escrow';
-import {
-  EscrowVerificationResponse,
-  serializeEscrowVerificationResponse,
-  ESCROW_VERIFICATION_RESPONSE_VERSION,
-} from '../interfaces/escrowVerification';
-import { escrowRepository, EscrowRepository } from '../repositories/EscrowRepository';
-import { deliveryRepository, DeliveryRepository } from '../repositories/DeliveryRepository';
-import type { IDelivery } from '../models/Delivery';
-import type { ISorobanRpcClient } from './providers/sorobanRpcClient';
-import { defaultSorobanRpcClient } from './providers/adapters';
-import env from '../config/env';
-import logger from '../config/logger';
-import { AppError } from '../utils/AppError';
-
-/** Version of the verification proof DTO returned to API consumers. */
-export const ESCROW_VERIFICATION_DTO_VERSION = '1.0';
-
-/** Prefix for the Redis proof cache key; bump with the DTO version. */
-export const ESCROW_VERIFICATION_CACHE_PREFIX = 'escrow:verification:v1';
-
-export type EscrowVerificationStatus = 'verified' | 'unverified';
-
-/** Per-transaction proof derived from a correlated EventLog entry. */
-export interface EscrowTransactionProofDTO {
-  transactionHash: string;
-  /** Escrow transaction kind (fund/release/refund) when known. */
-  type: string;
-  /** EventLog event family (e.g. `escrow`). */
-  eventType: string;
-  ledgerSequence: number | null;
-  confirmedAt: string | null;
-  eventLogId: string;
-}
-
-/** Versioned on-chain proof payload for an escrow. */
-export interface EscrowVerificationProofDTO {
-  schemaVersion: string;
-  dtoVersion: string;
-  escrowId: string;
-  deliveryId: string;
-  contractId: string | null;
-  status: EscrowStatus;
-  verified: boolean;
-  verificationStatus: EscrowVerificationStatus;
-  ledgerSequence: number | null;
-  transactionHash: string | null;
-  transactionHashes: string[];
-  confirmedAt: string | null;
-  confirmationCount: number;
-  transactions: EscrowTransactionProofDTO[];
-  cached: boolean;
-}
-
-interface VerificationCacheClient {
-  get(key: string): Promise<string | null>;
-  set(key: string, value: string, mode: 'EX', ttlSeconds: number): Promise<unknown>;
-}
-
-export interface EscrowVerificationServiceOptions {
-  ttlSeconds?: number;
-  /** Optional cache override for tests; null disables caching. */
-  cache?: VerificationCacheClient | null;
-}
-
-function isoDate(value: Date | string | null | undefined): string | null {
-  if (!value) return null;
-  const date = value instanceof Date ? value : new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
-}
-
-function collectTransactionHashes(escrow: IEscrow): string[] {
-  const hashes = new Set<string>();
-  for (const tx of escrow.transactions ?? []) {
-    if (tx?.hash) hashes.add(tx.hash.trim());
-  }
-  for (const hash of [
-    escrow.lockTransactionHash,
-    escrow.releaseTransactionHash,
-    escrow.refundTransactionHash,
-  ]) {
-    if (hash) hashes.add(hash.trim());
-  }
-  hashes.delete('');
-  return Array.from(hashes);
-}
-
-export class EscrowVerificationService {
-  private readonly ttlSeconds: number;
-  private readonly cacheOverride: VerificationCacheClient | null | undefined;
-
-  constructor(options: EscrowVerificationServiceOptions = {}) {
-    this.ttlSeconds = options.ttlSeconds ?? env.ESCROW_VERIFICATION_CACHE_TTL_SECONDS;
-    this.cacheOverride = options.cache;
-  }
-
-  /**
-   * Return the versioned on-chain proof for an escrow addressed by its
-   * MongoDB ObjectId or Soroban contract id.
-   *
-   * States with no correlated EventLog entry are returned as
-   * `verified: false` / `verificationStatus: 'unverified'`. Only verified
-   * payloads are eligible for the Redis proof cache.
-   */
-  async getVerificationProof(escrowIdentifier: string): Promise<EscrowVerificationProofDTO> {
-    const identifier = typeof escrowIdentifier === 'string' ? escrowIdentifier.trim() : '';
-    if (!identifier) {
-      throw new AppError('Escrow ID is required.', httpStatus.BAD_REQUEST);
-    }
-    if (!Types.ObjectId.isValid(identifier) && !identifier.startsWith('C')) {
-      throw new AppError('Invalid escrow ID format.', httpStatus.BAD_REQUEST);
-    }
-
-    const cache = this.resolveCache();
-    const cacheKey = `${ESCROW_VERIFICATION_CACHE_PREFIX}:${identifier}`;
-    const cached = await this.readCache(cache, cacheKey);
-    if (cached) return { ...cached, cached: true };
-
-    const escrow = Types.ObjectId.isValid(identifier)
-      ? await Escrow.findById(identifier)
-      : await Escrow.findOne({ contractId: identifier });
-
-    if (!escrow) {
-      throw new AppError('Escrow not found.', httpStatus.NOT_FOUND);
-    }
-
-    const proof = await this.buildProof(escrow);
-
-    if (proof.verified) {
-      await this.writeCache(cache, cacheKey, proof);
-    }
-
-    return proof;
-  }
-
-  /** Derive ledger/transaction proof from EventCorrelation + EventLog rows. */
-  private async buildProof(escrow: HydratedDocument<IEscrow>): Promise<EscrowVerificationProofDTO> {
-    const escrowId = String(escrow._id);
-    const deliveryId = String(escrow.delivery);
-    const contractId = escrow.contractId ?? null;
-    const hashes = collectTransactionHashes(escrow);
-
-    const entityIds = Array.from(
-      new Set([escrowId, deliveryId, contractId].filter((value): value is string => !!value)),
-    );
-
-    const correlations = await EventCorrelation.find({
-      entityType: 'escrow',
-      entityId: { $in: entityIds },
-    }).lean();
-
-    const correlatedHashes = correlations
-      .map((correlation) => correlation.transactionHash)
-      .filter((hash): hash is string => typeof hash === 'string' && hash.length > 0);
-    const correlatedLogIds = correlations
-      .map((correlation) => correlation.eventLogId)
-      .filter((id): id is Types.ObjectId => Boolean(id));
-
-    const allHashes = Array.from(new Set([...hashes, ...correlatedHashes]));
-
-    const orQueries: Record<string, unknown>[] = [];
-    if (allHashes.length > 0) {
-      orQueries.push({ transactionHash: { $in: allHashes } });
-    }
-    if (correlatedLogIds.length > 0) {
-      orQueries.push({ _id: { $in: correlatedLogIds } });
+      attestation = {
+        algorithm: 'HMAC-SHA256',
+        signature: this.sign(unsigned),
+        signedAt: verifiedAt,
+      };
     }
     if (contractId) {
       orQueries.push({ contractId });
@@ -827,32 +662,34 @@ export class EscrowVerificationService {
     }
   }
 
-  private async readCache(
-    cache: VerificationCacheClient | null,
-    key: string,
-  ): Promise<EscrowVerificationProofDTO | null> {
-    if (!cache) return null;
-    try {
-      const raw = await cache.get(key);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as EscrowVerificationProofDTO;
-      if (
-        !parsed ||
-        parsed.schemaVersion !== ESCROW_VERIFICATION_DTO_VERSION ||
-        parsed.verified !== true
-      ) {
-        return null;
-      }
-      return parsed;
-    } catch (error) {
-      logger.warn(
-        `[EscrowVerificationService] Cache read failed — key=${key}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-      return null;
-    }
+  /**
+   * True when `response` carries an attestation this service signed over
+   * exactly its current fields. Used to re-check stored payloads before they
+   * are served again (e.g. public proof tokens).
+   */
+  hasValidAttestation(response: EscrowVerificationResponse): boolean {
+    const { attestation, ...unsigned } = response;
+    if (!attestation || attestation.algorithm !== 'HMAC-SHA256') return false;
+    if (this.signingSecret.length < 32) return false;
+    const expected = Buffer.from(this.sign(unsigned), 'hex');
+    const actual = Buffer.from(attestation.signature, 'hex');
+    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
   }
+
+  private sign(unsigned: Omit<EscrowVerificationResponse, 'attestation'>): string {
+    return crypto
+      .createHmac('sha256', this.signingSecret)
+      .update(JSON.stringify(unsigned))
+      .digest('hex');
+  }
+
+  private selectProofTransaction(escrow: IEscrow): IEscrow['transactions'][number] | undefined {
+    const type: ProofTransactionType =
+      escrow.status === EscrowStatus.RELEASED
+        ? 'release'
+        : escrow.status === EscrowStatus.REFUNDED
+          ? 'refund'
+          : 'fund';
 
   private async writeCache(
     cache: VerificationCacheClient | null,

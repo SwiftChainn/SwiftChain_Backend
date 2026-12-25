@@ -11,7 +11,7 @@ import { resolveQueryOptions } from '../middlewares/queryMiddleware';
 import type { IUser } from '../interfaces/IUser';
 import AppError from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
-import { eventProofVerificationService } from '../services/escrowVerificationService';
+import { escrowProofTokenService } from '../services/escrowProofTokenService';
 
 const requireAdmin = (req: Request): IUser => {
   const adminUser = (req as Request & { user?: IUser }).user;
@@ -152,30 +152,71 @@ export const retryExpiredEscrow = async (
   }
 };
 
-// ─── GET /api/v1/escrows/:id/verify ────────────────────────────────────────────
+// ─── Public escrow proof tokens (#362) ─────────────────────────────────────────
+
+type ProofRequester = Request & { user?: { _id?: unknown; id?: unknown; role?: unknown } };
+
+const proofRequester = (req: Request): { id: string; role: string } => {
+  const user = (req as ProofRequester).user;
+  const id = user?._id ?? user?.id;
+  if (!user || !id) throw new AppError('Authentication required.', StatusCodes.UNAUTHORIZED);
+  return { id: String(id), role: String(user.role ?? '') };
+};
 
 /**
- * Returns a versioned on-chain verification proof for an escrow.
+ * POST /api/v1/escrow/:escrowId/proof-tokens
  *
- * Proof fields: escrow status, matching ledger sequence, transaction hash(es),
- * confirmation timestamp and confirmation count. Escrows without any
- * correlated EventLog evidence are returned with `verified: false`.
+ * Issue a public proof token for an escrow the caller may view (participant
+ * or admin). The token links to the signed verification payload as of now.
  */
-export const verifyEscrow = async (
-  req: Request<{ id: string }>,
+export const issueEscrowProofToken = async (
+  req: Request,
   res: Response,
   next: NextFunction,
 ): Promise<void> => {
   try {
-    const proof = await eventProofVerificationService.getVerificationProof(req.params.id);
-    sendSuccess(
-      res,
-      proof,
-      proof.verified
-        ? 'Escrow verified on-chain successfully.'
-        : 'Escrow has no on-chain verification proof.',
-      StatusCodes.OK,
+    const issued = await escrowProofTokenService.issue(req.params.escrowId, proofRequester(req));
+    sendSuccess(res, issued, 'Escrow proof token issued successfully', StatusCodes.CREATED);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** DELETE /api/v1/escrow/:escrowId/proof-tokens/:tokenId — revoke a token. */
+export const revokeEscrowProofToken = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const revoked = await escrowProofTokenService.revoke(
+      req.params.escrowId,
+      req.params.tokenId,
+      proofRequester(req),
     );
+    sendSuccess(res, revoked, 'Escrow proof token revoked successfully', StatusCodes.OK);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/v1/public/escrow-proofs/:token — no authentication.
+ *
+ * Returns only the signed verification payload captured when the token was
+ * issued. Responses are not cached so a revocation takes effect immediately,
+ * and the token is kept out of Referer headers.
+ */
+export const getPublicEscrowProof = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.set('Referrer-Policy', 'no-referrer');
+    const proof = await escrowProofTokenService.resolve(req.params.token);
+    sendSuccess(res, proof, 'Escrow proof verified successfully', StatusCodes.OK);
   } catch (error) {
     next(error);
   }

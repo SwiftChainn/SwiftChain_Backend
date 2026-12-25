@@ -35,7 +35,8 @@ import chatRoutes from './chatRoutes';
 import escrowAdminRoutes from './escrowAdminRoutes';
 import escrowProofExportRoutes from './escrowProofExportRoutes';
 import onboardingRoutes from './onboardingRoutes';
-import socketSubscriptionTokenRoutes from './socketSubscriptionTokenRoutes';
+import publicRoutes from './publicRoutes';
+import handoffRoutes from './handoffRoutes';
 
 const router = Router();
 
@@ -73,7 +74,7 @@ router.use('/v1/transactions', transactionRoutes);
 router.use('/v1/uploads', uploadRoutes);
 router.use('/v1/webhooks', webhookRoutes);
 router.use('/v1/onboarding', onboardingRoutes);
-router.use('/v1/escrow', escrowPublicRoutes);
+router.use('/v1/public', publicRoutes);
 router.use('/v1/escrow', escrowRoutes);
 // Issue #346 specifies the plural path for escrow verification as well.
 router.use('/v1/escrows', escrowVerificationRoutes);

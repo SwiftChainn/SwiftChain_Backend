@@ -6,7 +6,7 @@ import requireRole from '../middleware/requireRole';
 import { requireIdempotencyKey } from '../middlewares/idempotency';
 import { fundEscrowBodySchema, verifyEscrowParamsSchema } from '../validators/escrowValidator';
 import authenticate from '../middleware/authenticate';
-import { verifyEscrow } from '../controllers/escrowController';
+import { issueEscrowProofToken, revokeEscrowProofToken } from '../controllers/escrowController';
 
 /**
  * Escrow routes.
@@ -22,9 +22,8 @@ import { verifyEscrow } from '../controllers/escrowController';
  *   GET  /api/v1/escrow/:escrowId/verification — canonical verification DTO
  *   POST /api/v1/escrow/sync                  — manually trigger an escrow_funded indexer poll
  *   POST /api/v1/escrow/release               — release an escrow with distributed locking
- *   GET  /api/v1/escrow/:escrowId/timeline    — proof-bearing escrow activity timeline
- *   GET  /api/v1/escrow/delivery/:deliveryId/timeline
- *                                             — the same timeline, keyed by delivery
+ *   POST   /api/v1/escrow/:escrowId/proof-tokens          — issue a public proof token
+ *   DELETE /api/v1/escrow/:escrowId/proof-tokens/:tokenId — revoke a public proof token
  */
 const router = Router();
 
@@ -346,6 +345,8 @@ router.get(
 );
 router.post('/sync', escrowController.sync.bind(escrowController));
 router.post('/release', escrowController.release.bind(escrowController));
+router.post('/:escrowId/proof-tokens', issueEscrowProofToken);
+router.delete('/:escrowId/proof-tokens/:tokenId', revokeEscrowProofToken);
 
 /**
  * @openapi
