@@ -28,6 +28,7 @@ scripts/initialize/create-swift-smart-contract-issues.py
 
 #Context
 .contextSwiftFrontend
+.contextSwiftBackend
 .contextSwiftSmartContract
 
 # Stryker Mutation Testing
