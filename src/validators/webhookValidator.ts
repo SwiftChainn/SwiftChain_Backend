@@ -7,6 +7,7 @@ export const registerWebhookSchema = z.object({
     .array(z.enum(WebhookEvent, { error: 'Each event must be a valid webhook event.' }))
     .min(1, 'At least one event must be selected.'),
   allowBatch: z.boolean().optional(),
+  socketEnabled: z.boolean().optional(),
   description: z.string().trim().max(500).optional(),
 });
 
@@ -18,6 +19,7 @@ export const updateWebhookSchema = z
       .min(1, 'At least one event must be selected.')
       .optional(),
     allowBatch: z.boolean().optional(),
+    socketEnabled: z.boolean().optional(),
     isActive: z.boolean().optional(),
     description: z.string().trim().max(500).optional(),
   })

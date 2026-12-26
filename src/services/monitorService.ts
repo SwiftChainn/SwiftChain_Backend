@@ -5,6 +5,7 @@ import { stellarConfig } from '../config/stellar';
 import { sorobanService } from '../blockchain/soroban.service';
 import { IndexerStatus, IIndexerStatus } from '../models/IndexerStatus';
 import { IndexerAlert, IIndexerAlert } from '../models/IndexerAlert';
+import { indexerTelemetryService } from './indexerTelemetryService';
 
 // ─── DTOs ──────────────────────────────────────────────────────────────────────
 
@@ -16,6 +17,7 @@ export interface IndexerLagCheckResult {
   thresholdLedgers: number;
   breached: boolean;
   checkedAt: string;
+  alertLevel: 'normal' | 'warning' | 'critical' | 'pager';
 }
 
 // ─── Checkpoint helpers ──────────────────────────────────────────────────────
@@ -106,6 +108,7 @@ export const checkIndexerLag = async (): Promise<IndexerLagCheckResult> => {
     typeof rawNetworkLedger === 'number' ? rawNetworkLedger : status.lastProcessedLedger;
 
   const lagLedgers = Math.max(0, networkLedger - status.lastProcessedLedger);
+  const alertLevel = indexerLagAlertService.evaluate(lagLedgers * 1000);
   const thresholdLedgers = env.INDEXER_LAG_ALERT_THRESHOLD;
   const breached = lagLedgers > thresholdLedgers;
 
@@ -117,7 +120,19 @@ export const checkIndexerLag = async (): Promise<IndexerLagCheckResult> => {
     thresholdLedgers,
     breached,
     checkedAt,
+    alertLevel,
   };
+
+  // Live admin channel: one frame per check, from the DB checkpoint.
+  indexerTelemetryService.publishLag({
+    source: 'monitor',
+    network: status.network,
+    processedLedger: status.lastProcessedLedger,
+    networkLedger,
+    lagLedgers,
+    thresholdLedgers,
+    breached,
+  });
 
   if (!breached) {
     logger.debug(
@@ -221,6 +236,11 @@ export const startIndexerLagMonitor = (): void => {
     checkIndexerLag().catch((err) => {
       const message = err instanceof Error ? err.message : 'Unknown error';
       logger.error(`[Monitor] Indexer lag check failed — error="${message}"`);
+      indexerTelemetryService.publishFailure({
+        kind: 'lag_check_failed',
+        network: stellarConfig.network,
+        message,
+      });
     });
   }, env.INDEXER_LAG_CHECK_INTERVAL_MS);
 

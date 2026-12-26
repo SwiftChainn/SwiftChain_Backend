@@ -17,6 +17,7 @@ export interface AppendDeliveryEventInput {
   payload?: Record<string, unknown>;
   actor: IMilestoneActor;
   occurredAt?: Date;
+  idempotencyKey?: string;
 }
 
 /** Attempts before giving up when concurrent writers keep colliding on `seq`. */
@@ -61,6 +62,11 @@ export class DeliveryEventRepository extends BaseRepository<IDeliveryEvent> {
    * @throws The last duplicate-key error if every attempt collided.
    */
   async append(input: AppendDeliveryEventInput, options?: WriteOptions): Promise<IDeliveryEvent> {
+    if (input.idempotencyKey) {
+      const existing = await this.findOne({ idempotencyKey: input.idempotencyKey });
+      if (existing) return existing;
+    }
+
     let lastError: unknown;
 
     for (let attempt = 1; attempt <= MAX_SEQ_ATTEMPTS; attempt += 1) {
@@ -76,11 +82,16 @@ export class DeliveryEventRepository extends BaseRepository<IDeliveryEvent> {
             actor: input.actor,
             occurredAt: input.occurredAt ?? new Date(),
             seq,
+            idempotencyKey: input.idempotencyKey,
           },
           options,
         );
       } catch (error) {
         if (!isDuplicateKeyError(error)) throw error;
+        if (input.idempotencyKey) {
+          const existing = await this.findOne({ idempotencyKey: input.idempotencyKey });
+          if (existing) return existing;
+        }
         lastError = error;
       }
     }
@@ -98,6 +109,26 @@ export class DeliveryEventRepository extends BaseRepository<IDeliveryEvent> {
       return { data: [], total: 0, page: 1, limit, totalPages: 0 };
     }
     return this.paginate({ delivery: deliveryId }, page, limit, { sort: { seq: 1 } });
+  }
+
+  /**
+   * Up to `limit` events with `seq > afterSeq`, oldest first.
+   *
+   * Keyset pagination over the unique `(delivery, seq)` index: unlike
+   * skip/limit, a page boundary cannot shift when new events are appended
+   * between requests, which is what makes cursor replay gapless.
+   */
+  async listAfterSeq(
+    deliveryId: string,
+    afterSeq: number,
+    limit: number,
+  ): Promise<IDeliveryEvent[]> {
+    if (!this.isValidId(deliveryId)) return [];
+    return this.model
+      .find({ delivery: deliveryId, seq: { $gt: afterSeq } })
+      .sort({ seq: 1 })
+      .limit(limit)
+      .exec();
   }
 }
 

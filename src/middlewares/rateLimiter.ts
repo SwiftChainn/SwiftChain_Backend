@@ -39,3 +39,27 @@ export const apiLimiter = rateLimit({
     message: 'Too many requests. Please slow down and try again shortly.',
   },
 });
+
+/**
+ * Build the limiter for unauthenticated escrow proof lookups (#362).
+ * Tokens are unguessable, but the endpoint is public, so it is capped per IP
+ * to keep it from being used for token probing or scraping. A factory, so
+ * tests can exercise the cap with a small `max`.
+ */
+export const createPublicProofLimiter = (
+  max: number = env.ESCROW_PROOF_RATE_LIMIT_MAX,
+): ReturnType<typeof rateLimit> =>
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      status: 'error',
+      message: 'Too many escrow proof requests. Please try again later.',
+    },
+  });
+
+export const publicProofLimiter = createPublicProofLimiter(
+  isTest ? TEST_UNLIMITED_MAX : env.ESCROW_PROOF_RATE_LIMIT_MAX,
+);

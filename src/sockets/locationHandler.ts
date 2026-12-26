@@ -16,6 +16,7 @@ import {
   AuthRefreshAckPayload,
 } from './socket.types';
 import env from '../config/env';
+import { socketSubscriptionTokenService } from '../services/socketSubscriptionTokenService';
 
 /**
  * Typed Socket.IO server alias.
@@ -46,6 +47,14 @@ export function registerLocationHandler(io: TypedServer, socket: TypedSocket): v
   socket.on('driver_location_update', async (payload: DriverLocationUpdatePayload) => {
     const driverId = socket.data.userId;
     const startTime = Date.now();
+
+    if (socket.data.subscriptionScope) {
+      socket.emit('subscription_error', {
+        code: 'SUBSCRIPTION_SCOPE_DENIED',
+        message: 'Subscription tokens cannot submit location updates.',
+      });
+      return;
+    }
 
     // Auth guard
     if (!driverId) {
@@ -179,7 +188,12 @@ function setupTokenExpirationCheck(io: TypedServer, socket: TypedSocket): void {
 
   const validateToken = async (): Promise<void> => {
     try {
-      const isValid = await socketService.validateSocketToken(socket);
+      const isValid = socket.data.subscriptionScope
+        ? Boolean(
+            socket.data.token &&
+              (await socketSubscriptionTokenService.verifyConnectionToken(socket.data.token)),
+          )
+        : await socketService.validateSocketToken(socket);
       if (!isValid) {
         emitAuthExpired();
       }
@@ -189,10 +203,19 @@ function setupTokenExpirationCheck(io: TypedServer, socket: TypedSocket): void {
           err instanceof Error ? err.message : err
         }`,
       );
+      if (socket.data.subscriptionScope) emitAuthExpired();
     }
   };
 
   socket.on('auth_refresh', async (payload: AuthRefreshPayload) => {
+    if (socket.data.subscriptionScope) {
+      socket.emit('auth_refresh_ack', {
+        success: false,
+        error: 'Rotate this subscription token and reconnect.',
+      } as AuthRefreshAckPayload);
+      return;
+    }
+
     if (!payload?.token || typeof payload.token !== 'string') {
       socket.emit('auth_refresh_ack', {
         success: false,

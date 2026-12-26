@@ -21,6 +21,7 @@ import {
   deliveryRoom,
   DELIVERY_ROOM_PREFIX,
 } from '../src/sockets/location.service';
+import { deliveryTopicRoom } from '../src/sockets/topics';
 import { LocationUpdate } from '../src/models/LocationUpdate';
 import {
   DriverLocationUpdatePayload,
@@ -164,7 +165,7 @@ describe('LocationService', () => {
 
       await service.processLiveUpdate(io, validDriverId, payload);
 
-      expect(toSpy).toHaveBeenCalledWith(deliveryRoom(payload.deliveryId));
+      expect(toSpy).toHaveBeenCalledWith(deliveryTopicRoom(payload.deliveryId, 'location:update'));
       expect(emitSpy).toHaveBeenCalledWith(
         'location:update',
         expect.objectContaining({

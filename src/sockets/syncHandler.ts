@@ -16,6 +16,13 @@ import { LocationSyncPayload, TypedSocket } from './socket.types';
  */
 export function registerSyncHandler(socket: TypedSocket): void {
   socket.on('location_sync', async (payload: LocationSyncPayload) => {
+    if (socket.data.subscriptionScope) {
+      socket.emit('subscription_error', {
+        code: 'SUBSCRIPTION_SCOPE_DENIED',
+        message: 'Subscription tokens cannot submit offline location updates.',
+      });
+      return;
+    }
     const driverId = socket.data.userId;
 
     // ── Auth guard ─────────────────────────────────────────────────────────

@@ -120,4 +120,107 @@ describe('FailoverSorobanRpcClient', () => {
     expect(primary.sendTransaction).toHaveBeenCalledTimes(1);
     expect(secondary.sendTransaction).not.toHaveBeenCalled();
   });
+
+  it('orders endpoints by health probe availability and observed latency', async () => {
+    const primary = makeClient({
+      getHealth: jest.fn().mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        return { status: 'healthy' };
+      }),
+    });
+    const secondary = makeClient({
+      getHealth: jest.fn().mockResolvedValue({ status: 'healthy' }),
+    });
+    const client = new FailoverSorobanRpcClient([
+      { url: 'https://primary.example', client: primary },
+      { url: 'https://secondary.example', client: secondary },
+    ]);
+
+    await client.probeAllEndpoints();
+    await client.getAccount('GTEST');
+
+    expect(secondary.getAccount).toHaveBeenCalledTimes(1);
+    expect(primary.getAccount).not.toHaveBeenCalled();
+  });
+
+  it('demotes only after N consecutive probe failures and promotes after cooldown recovery', async () => {
+    let now = 1_000;
+    const primary = makeClient({
+      getHealth: jest
+        .fn()
+        .mockResolvedValueOnce({ status: 'degraded' })
+        .mockResolvedValueOnce({ status: 'degraded' })
+        .mockResolvedValue({ status: 'healthy' }),
+    });
+    const secondary = makeClient();
+    const client = new FailoverSorobanRpcClient(
+      [
+        { url: 'https://primary.example', client: primary },
+        { url: 'https://secondary.example', client: secondary },
+      ],
+      { quarantineMs: 500, demoteAfterFailures: 2, now: () => now },
+    );
+
+    // 1st probe failure: not yet quarantined
+    await client.probeAllEndpoints();
+    expect(client.getEndpointHealthSnapshot().map((e) => e.url)).toEqual([
+      'https://secondary.example',
+      'https://primary.example',
+    ]);
+
+    // 2nd consecutive failure: quarantined until 1500
+    await client.probeAllEndpoints();
+    expect(client.getEndpointHealthSnapshot().map((e) => e.url)).toEqual([
+      'https://secondary.example',
+    ]);
+
+    // After cooldown expires, primary recovers and re-enters rotation
+    now = 1_600;
+    await client.probeAllEndpoints();
+    expect(client.getEndpointHealthSnapshot().map((e) => e.url)).toContain(
+      'https://primary.example',
+    );
+  });
+
+  it('falls back to configured order when probes are inconclusive', async () => {
+    const e1 = makeClient({ getHealth: jest.fn().mockRejectedValue(new Error('timeout')) });
+    const e2 = makeClient({ getHealth: jest.fn().mockRejectedValue(new Error('timeout')) });
+    const client = new FailoverSorobanRpcClient(
+      [
+        { url: 'https://e1.example', client: e1 },
+        { url: 'https://e2.example', client: e2 },
+      ],
+      { demoteAfterFailures: 3 },
+    );
+
+    await client.probeAllEndpoints();
+    expect(client.getEndpointHealthSnapshot().map((e) => e.url)).toEqual([
+      'https://e1.example',
+      'https://e2.example',
+    ]);
+  });
+});
+
+it('routes around a saturated primary without quarantining it or sharing permits', async () => {
+  let release!: () => void;
+  const first = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const primary = makeClient({
+    getLatestLedger: jest.fn(async () => {
+      await first;
+      return { sequence: 1 };
+    }),
+  });
+  const secondary = makeClient({ getLatestLedger: jest.fn().mockResolvedValue({ sequence: 2 }) });
+  const budget = { maxInFlight: 1, queueDepth: 0, waitTimeoutMs: 100 };
+  const pool = new FailoverSorobanRpcClient([
+    { url: 'primary', client: primary, budget },
+    { url: 'secondary', client: secondary, budget },
+  ]);
+  const blocked = pool.getLatestLedger();
+  await expect(pool.getLatestLedger()).resolves.toMatchObject({ sequence: 2 });
+  release();
+  await expect(blocked).resolves.toMatchObject({ sequence: 1 });
+  expect(primary.getLatestLedger).toHaveBeenCalledTimes(1);
 });

@@ -7,3 +7,4 @@ export {
   prometheusMetricsService,
 } from './prometheusMetricsService';
 export { default } from './prometheusMetricsService';
+export { measureContractCall, feedMetrics } from './operationalMetrics';

@@ -14,6 +14,7 @@ import {
 } from './socket.types';
 import { messageQueueService } from './messageQueue';
 import authService from '../services/authService';
+import { presenceService } from './presenceService';
 
 /**
  * Interval (ms) between server-initiated ping events.
@@ -58,6 +59,7 @@ export class SocketService {
     };
 
     this.connections.set(socket.id, meta);
+    if (userId) presenceService.markConnected(userId);
 
     if (userId) {
       const flushed = messageQueueService.flush(
@@ -98,6 +100,7 @@ export class SocketService {
       logger.warn(`[Socket] Pong received for unknown socket id=${socket.id}`);
       return;
     }
+    if (meta.userId) presenceService.heartbeat(meta.userId);
 
     const now = Date.now();
     const latency = now - (payload.timestamp ?? now);
@@ -143,6 +146,7 @@ export class SocketService {
     messageQueueService.handleDisconnect(meta.userId);
 
     // Remove the connection record
+    if (meta.userId) presenceService.markDisconnected(meta.userId);
     this.connections.delete(socket.id);
   }
 
